@@ -1,10 +1,10 @@
-package com.bitchat.android.mesh
+package com.radixrelay.android.mesh
 
 import android.os.Build
-import com.bitchat.android.crypto.EncryptionService
-import com.bitchat.android.model.IdentityAnnouncement
-import com.bitchat.android.protocol.BitchatPacket
-import com.bitchat.android.protocol.MessageType
+import com.radixrelay.android.crypto.EncryptionService
+import com.radixrelay.android.model.IdentityAnnouncement
+import com.radixrelay.android.protocol.BitchatPacket
+import com.radixrelay.android.protocol.MessageType
 import org.junit.After
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -251,7 +251,7 @@ class SecurityManagerTest {
         // 1. Initial Announce (Fresh)
         val packet1 = BitchatPacket(
             type = MessageType.ANNOUNCE.value,
-            ttl = com.bitchat.android.util.AppConstants.MESSAGE_TTL_HOPS, // 7u
+            ttl = com.radixrelay.android.util.AppConstants.MESSAGE_TTL_HOPS, // 7u
             senderID = unknownPeerID,
             payload = payload
         )
@@ -262,11 +262,11 @@ class SecurityManagerTest {
         assertTrue("First ANNOUNCE should be accepted", securityManager.validatePacket(packet1, unknownPeerID))
         
         // 2. Relayed Duplicate (Lower TTL)
-        val packet2 = packet1.copy(ttl = (com.bitchat.android.util.AppConstants.MESSAGE_TTL_HOPS - 1u).toUByte())
+        val packet2 = packet1.copy(ttl = (com.radixrelay.android.util.AppConstants.MESSAGE_TTL_HOPS - 1u).toUByte())
         assertFalse("Relayed duplicate ANNOUNCE should be rejected", securityManager.validatePacket(packet2, unknownPeerID))
         
         // 3. Direct Duplicate (Max TTL)
-        val packet3 = packet1.copy(ttl = com.bitchat.android.util.AppConstants.MESSAGE_TTL_HOPS)
+        val packet3 = packet1.copy(ttl = com.radixrelay.android.util.AppConstants.MESSAGE_TTL_HOPS)
         assertTrue("Fresh duplicate ANNOUNCE should be accepted", securityManager.validatePacket(packet3, unknownPeerID))
     }
 

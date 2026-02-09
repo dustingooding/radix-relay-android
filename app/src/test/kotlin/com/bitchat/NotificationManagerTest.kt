@@ -3,8 +3,8 @@ package com.bitchat
 import android.content.Context
 import androidx.core.app.NotificationManagerCompat
 import androidx.test.core.app.ApplicationProvider
-import com.bitchat.android.ui.NotificationManager
-import com.bitchat.android.util.NotificationIntervalManager
+import com.radixrelay.android.ui.NotificationManager
+import com.radixrelay.android.util.NotificationIntervalManager
 import org.junit.Before
 import org.junit.Ignore
 import org.junit.Test
