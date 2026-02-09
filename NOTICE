@@ -1,0 +1,38 @@
+radix-relay-android
+Copyright (C) 2026 Dustin Gooding
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+================================================================================
+
+This project is a derivative work based on bitchat-android:
+  https://github.com/permissionlesstech/bitchat-android
+
+Original work Copyright (C) 2025 permissionlesstech
+Licensed under the MIT License (see LICENSE.MIT)
+
+The original MIT license permits sublicensing, and this derivative work
+is licensed under the GNU Affero General Public License version 3.0 or later.
+
+================================================================================
+
+ATTRIBUTION
+
+This software incorporates code from bitchat-android, developed by
+permissionlesstech and contributors. The original project provided the
+foundation for Bluetooth mesh networking, Nostr integration, and the
+Android application architecture.
+
+We are grateful to the original authors for making their work available
+under the permissive MIT license, which has enabled this derivative work.
+
+Original repository: https://github.com/permissionlesstech/bitchat-android
+Original license: MIT (see LICENSE.MIT for full text)
