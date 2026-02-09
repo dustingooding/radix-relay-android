@@ -27,7 +27,27 @@ Or you can:
 
 ## License
 
-This project is released into the public domain. See the [LICENSE](LICENSE.md) file for details.
+This project is licensed under the **GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)**.
+
+### Original Work
+
+This is a derivative work based on [bitchat-android](https://github.com/permissionlesstech/bitchat-android) by permissionlesstech, which was released under the MIT License. The original MIT license is preserved in [LICENSE.MIT](LICENSE.MIT).
+
+### Combined Work License
+
+The MIT license explicitly permits sublicensing. This derivative work, **radix-relay-android**, is licensed under the AGPL-3.0-or-later to ensure:
+
+- **Network use transparency**: The AGPL network use clause ensures that users interacting with the software over a network can access the source code
+- **Privacy and security**: Stronger copyleft protection prevents proprietary forks of this privacy-focused application
+- **Open source commitment**: All modifications and improvements remain available to the community
+
+### Files
+
+- [LICENSE](LICENSE) - AGPL-3.0-or-later (this project)
+- [LICENSE.MIT](LICENSE.MIT) - Original MIT license from bitchat-android
+- [NOTICE](NOTICE) - Attribution and modification details
+
+See the [NOTICE](NOTICE) file for complete attribution and modification details.
 
 ## Features
 
