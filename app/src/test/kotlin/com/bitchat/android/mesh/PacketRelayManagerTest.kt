@@ -1,10 +1,10 @@
 
-package com.bitchat.android.mesh
+package com.radixrelay.android.mesh
 
-import com.bitchat.android.model.RoutedPacket
-import com.bitchat.android.protocol.BitchatPacket
-import com.bitchat.android.protocol.MessageType
-import com.bitchat.android.util.toHexString
+import com.radixrelay.android.model.RoutedPacket
+import com.radixrelay.android.protocol.BitchatPacket
+import com.radixrelay.android.protocol.MessageType
+import com.radixrelay.android.util.toHexString
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
 import org.junit.Before

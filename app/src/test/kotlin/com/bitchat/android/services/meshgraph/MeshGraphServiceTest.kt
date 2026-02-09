@@ -1,4 +1,4 @@
-package com.bitchat.android.services.meshgraph
+package com.radixrelay.android.services.meshgraph
 
 import org.junit.Assert.*
 import org.junit.Test
