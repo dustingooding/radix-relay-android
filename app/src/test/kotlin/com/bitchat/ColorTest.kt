@@ -1,4 +1,4 @@
-package com.bitchat
+package com.radixrelay
 
 import androidx.compose.ui.graphics.Color
 import org.junit.Assert.assertEquals

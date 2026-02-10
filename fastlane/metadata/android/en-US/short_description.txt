@@ -1,1 +1,1 @@
-IRC style chat over Bluetooth mesh
+Open-source hybrid mesh communications with Signal Protocol encryption

@@ -1,4 +1,4 @@
-package com.bitchat
+package com.radixrelay
 
 import com.radixrelay.android.MainViewModel
 import com.radixrelay.android.onboarding.BatteryOptimizationStatus
