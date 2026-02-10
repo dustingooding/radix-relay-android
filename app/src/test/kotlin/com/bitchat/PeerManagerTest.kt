@@ -1,4 +1,4 @@
-package com.bitchat
+package com.radixrelay
 
 import com.radixrelay.android.mesh.PeerManager
 import junit.framework.TestCase.assertEquals

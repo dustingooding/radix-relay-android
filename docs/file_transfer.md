@@ -44,9 +44,9 @@ Fields (subset relevant to file transfer):
 
 Envelope creation and broadcast paths are implemented in:
 
-- `app/src/main/java/com/bitchat/android/mesh/BluetoothMeshService.kt` (/Users/cc/git/bitchat-android/app/src/main/java/com/bitchat/android/mesh/BluetoothMeshService.kt)
-- `app/src/main/java/com/bitchat/android/mesh/BluetoothConnectionManager.kt` (/Users/cc/git/bitchat-android/app/src/main/java/com/bitchat/android/mesh/BluetoothConnectionManager.kt)
-- `app/src/main/java/com/bitchat/android/mesh/PacketProcessor.kt` (/Users/cc/git/bitchat-android/app/src/main/java/com/bitchat/android/mesh/PacketProcessor.kt)
+- `app/src/main/java/com/radixrelay/android/mesh/BluetoothMeshService.kt`
+- `app/src/main/java/com/radixrelay/android/mesh/BluetoothConnectionManager.kt`
+- `app/src/main/java/com/radixrelay/android/mesh/PacketProcessor.kt`
 
 Private sends are additionally encrypted at the higher layer (Noise) for text messages, but file transfers use the `FILE_TRANSFER` message type in the clear at the envelope level with content carried inside a TLV. See code for any deployment‑specific enforcement.
 

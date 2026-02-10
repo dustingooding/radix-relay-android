@@ -1,4 +1,4 @@
-package com.bitchat
+package com.radixrelay
 
 import com.radixrelay.android.model.BitchatFilePacket
 import com.radixrelay.android.model.BitchatMessage

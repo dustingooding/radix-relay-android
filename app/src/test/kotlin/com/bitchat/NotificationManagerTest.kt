@@ -1,4 +1,4 @@
-package com.bitchat
+package com.radixrelay
 
 import android.content.Context
 import androidx.core.app.NotificationManagerCompat
