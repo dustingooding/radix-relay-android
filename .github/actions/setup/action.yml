@@ -1,0 +1,36 @@
+name: 'Setup Build Environment'
+description: 'Install mise, Rust, and Android development tools'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Install mise
+      shell: bash
+      run: |
+        curl https://mise.run | sh
+        echo "$HOME/.local/bin" >> $GITHUB_PATH
+        echo "$HOME/.local/share/mise/shims" >> $GITHUB_PATH
+
+    - name: Setup mise and install tools
+      shell: bash
+      run: |
+        mise trust
+        mise install
+        mise run install-rust-android-targets
+        mise run install-uniffi-bindgen
+
+    - name: Setup Android NDK
+      uses: nttld/setup-ndk@v1
+      with:
+        ndk-version: r27c
+
+    - name: Cache cargo
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git
+          lotl-bridge/target
+        key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock', 'lotl-bridge/Cargo.toml') }}
+        restore-keys: ${{ runner.os }}-cargo-

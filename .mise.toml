@@ -1,0 +1,22 @@
+[tools]
+java = "17"
+rust = { version = "1.89.0" }
+"protoc" = "28.3"
+
+[env]
+# ANDROID_HOME = "$HOME/Android/Sdk"
+
+[tasks.install-rust-android-targets]
+description = "Install Android targets for Rust"
+run = """
+rustup target add aarch64-linux-android
+rustup target add armv7-linux-androideabi
+rustup target add i686-linux-android
+rustup target add x86_64-linux-android
+"""
+
+[tasks.install-uniffi-bindgen]
+description = "Install uniffi-bindgen CLI"
+run = """
+cargo install --git https://github.com/mozilla/uniffi-rs --tag v0.31.0 --bin uniffi-bindgen --features cli uniffi
+"""

@@ -17,4 +17,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "radix-relay-android"
 include(":app")
+include(":lotl-bridge")
 // Using published Arti AAR; local module not included

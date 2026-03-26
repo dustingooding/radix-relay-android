@@ -87,6 +87,9 @@ android {
 }
 
 dependencies {
+    // lotl Signal Protocol bridge
+    implementation(project(":lotl-bridge"))
+
     // Core Android dependencies
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

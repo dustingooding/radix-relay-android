@@ -1,0 +1,92 @@
+namespace lotl {
+  string lib_name();
+  string lib_version();
+  [Throws=LotlError]
+  bytes bundle_identity_key(bytes bundle_bytes);
+  [Throws=LotlError]
+  string bundle_format_version(bytes bundle_bytes);
+};
+
+[Error]
+enum LotlError {
+  "Error",
+};
+
+dictionary LotlConfig {
+  string db_path;
+  string fingerprint_salt;
+  string fingerprint_prefix;
+};
+
+dictionary ContactInfo {
+  string fingerprint;
+  bytes signal_identity_key;
+  string? user_alias;
+  i64 first_seen;
+  i64 last_updated;
+};
+
+dictionary MaintenanceResult {
+  u32 pre_keys_generated;
+  boolean signed_pre_key_rotated;
+  boolean kyber_pre_key_rotated;
+};
+
+dictionary NostrConfig {
+  string derivation_context;
+  string bundle_tag;
+};
+
+dictionary NostrKeys {
+  string public_key;
+  string secret_key;
+};
+
+interface Lotl {
+  [Throws=LotlError]
+  constructor(LotlConfig config);
+
+  [Throws=LotlError]
+  bytes get_identity_key();
+
+  [Throws=LotlError]
+  string get_fingerprint();
+
+  [Throws=LotlError]
+  bytes generate_prekey_bundle();
+
+  [Throws=LotlError]
+  void process_prekey_bundle(string peer_id, bytes bundle);
+
+  [Throws=LotlError]
+  bytes encrypt(string peer_id, bytes plaintext);
+
+  [Throws=LotlError]
+  bytes decrypt(string peer_id, bytes ciphertext);
+
+  boolean has_session(string peer_id);
+
+  [Throws=LotlError]
+  void delete_session(string peer_id);
+
+  [Throws=LotlError]
+  MaintenanceResult perform_key_maintenance();
+
+  [Throws=LotlError]
+  string add_contact(bytes identity_key, string? alias);
+
+  [Throws=LotlError]
+  ContactInfo? lookup_contact(string fingerprint);
+
+  [Throws=LotlError]
+  sequence<ContactInfo> list_contacts();
+
+  [Throws=LotlError]
+  NostrKeys derive_nostr_keypair(NostrConfig config);
+
+  [Throws=LotlError]
+  string? get_peer_nostr_pubkey(string fingerprint);
+
+  [Throws=LotlError]
+  void store_nostr_identity(string fingerprint, string nostr_pubkey, string derivation_context);
+};
