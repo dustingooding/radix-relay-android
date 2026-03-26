@@ -16,6 +16,9 @@ jobs:
     - name: Checkout code
       uses: actions/checkout@v4
 
+    - name: Setup development environment
+      uses: ./.github/actions/setup
+
     - name: Set up JDK 17
       uses: actions/setup-java@v4
       with:
@@ -71,6 +74,9 @@ jobs:
     steps:
     - name: Checkout code
       uses: actions/checkout@v4
+
+    - name: Setup development environment
+      uses: ./.github/actions/setup
 
     - name: Set up JDK 17
       uses: actions/setup-java@v4

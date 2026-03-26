@@ -1,0 +1,28 @@
+[package]
+name = "lotl-bridge"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89.0"
+
+[lib]
+crate-type = ["lib", "cdylib", "staticlib"]
+name = "lotl_bridge"
+
+[features]
+default = ["nostr"]
+nostr = []
+
+[dependencies]
+lotl = { git = "https://github.com/dustingooding/lotl.git", rev = "61a0500a19de546efbfb5c8e865b37bcdfccb415", features = ["nostr"] }
+uniffi = "0.31"
+tokio = { version = "1.0", features = ["rt", "rt-multi-thread", "macros"] }
+thiserror = "1.0"
+
+[build-dependencies]
+uniffi = { version = "0.31", features = ["build"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
