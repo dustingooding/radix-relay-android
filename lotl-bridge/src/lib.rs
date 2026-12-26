@@ -4,17 +4,27 @@ use tokio::runtime::Runtime;
 // Wrapper types for FFI boundary
 pub struct LotlConfig {
     pub db_path: String,
+    /// 32-byte database key, which the app must keep in protected storage
+    pub db_key: Vec<u8>,
     pub fingerprint_salt: String,
     pub fingerprint_prefix: String,
 }
 
-impl From<LotlConfig> for lotl::types::LotlConfig {
-    fn from(config: LotlConfig) -> Self {
-        lotl::types::LotlConfig {
+impl TryFrom<LotlConfig> for lotl::types::LotlConfig {
+    type Error = LotlError;
+
+    fn try_from(config: LotlConfig) -> Result<Self, LotlError> {
+        let db_key = config
+            .db_key
+            .try_into()
+            .map_err(|_| LotlError::Error("Database key must be 32 bytes".to_string()))?;
+
+        Ok(lotl::types::LotlConfig {
             db_path: config.db_path,
+            db_key: Some(db_key),
             fingerprint_salt: config.fingerprint_salt,
             fingerprint_prefix: config.fingerprint_prefix,
-        }
+        })
     }
 }
 
@@ -106,6 +116,46 @@ impl From<lotl::integrations::nostr::NostrKeys> for NostrKeys {
     }
 }
 
+#[cfg(feature = "nostr")]
+pub struct NostrBundleInfo {
+    pub payload: Vec<u8>,
+    pub pre_key_id: u32,
+    pub signed_pre_key_id: u32,
+    pub kyber_pre_key_id: u32,
+}
+
+#[cfg(feature = "nostr")]
+impl From<lotl::NostrBundleInfo> for NostrBundleInfo {
+    fn from(bundle: lotl::NostrBundleInfo) -> Self {
+        NostrBundleInfo {
+            payload: bundle.bytes,
+            pre_key_id: bundle.pre_key_id,
+            signed_pre_key_id: bundle.signed_pre_key_id,
+            kyber_pre_key_id: bundle.kyber_pre_key_id,
+        }
+    }
+}
+
+#[cfg(feature = "nostr")]
+pub struct NostrDecryptResult {
+    pub fingerprint: String,
+    pub plaintext: Vec<u8>,
+    pub pre_key_consumed: bool,
+    pub is_new_contact: bool,
+}
+
+#[cfg(feature = "nostr")]
+impl From<lotl::NostrDecryptResult> for NostrDecryptResult {
+    fn from(result: lotl::NostrDecryptResult) -> Self {
+        NostrDecryptResult {
+            fingerprint: result.fingerprint,
+            plaintext: result.plaintext,
+            pre_key_consumed: result.pre_key_consumed,
+            is_new_contact: result.is_new_contact,
+        }
+    }
+}
+
 pub struct Lotl {
     inner: Arc<Mutex<lotl::Lotl>>,
     runtime: Arc<Runtime>,
@@ -119,7 +169,7 @@ impl Lotl {
                 .build()?,
         );
 
-        let lotl_config: lotl::types::LotlConfig = config.into();
+        let lotl_config = config.try_into()?;
         let inner = runtime.block_on(async { lotl::Lotl::new(lotl_config).await })?;
 
         Ok(Self { inner: Arc::new(Mutex::new(inner)), runtime })
@@ -214,18 +264,52 @@ impl Lotl {
     }
 
     #[cfg(feature = "nostr")]
-    pub fn store_nostr_identity(
+    pub fn generate_nostr_bundle(&self, config: NostrConfig) -> Result<NostrBundleInfo, LotlError> {
+        let mut lotl = self.inner.lock().unwrap();
+        let bundle = self.runtime.block_on(lotl.generate_nostr_bundle(&config.into()))?;
+        Ok(bundle.into())
+    }
+
+    #[cfg(feature = "nostr")]
+    pub fn process_nostr_bundle(
+        &self,
+        bundle: Vec<u8>,
+        alias: Option<String>,
+        config: NostrConfig,
+    ) -> Result<String, LotlError> {
+        let mut lotl = self.inner.lock().unwrap();
+        Ok(self.runtime.block_on(lotl.process_nostr_bundle(&bundle, alias, &config.into()))?)
+    }
+
+    #[cfg(feature = "nostr")]
+    pub fn encrypt_for_nostr(
         &self,
         fingerprint: String,
-        nostr_pubkey: String,
-        derivation_context: String,
-    ) -> Result<(), LotlError> {
-        let lotl = self.inner.lock().unwrap();
-        let config = lotl::integrations::nostr::NostrConfig {
-            derivation_context,
-            bundle_tag: String::new(), // Not used for store operation
-        };
-        Ok(lotl.store_nostr_identity(&fingerprint, &nostr_pubkey, &config)?)
+        plaintext: Vec<u8>,
+        config: NostrConfig,
+    ) -> Result<Vec<u8>, LotlError> {
+        let mut lotl = self.inner.lock().unwrap();
+        Ok(self.runtime.block_on(lotl.encrypt_for_nostr(
+            &fingerprint,
+            &plaintext,
+            &config.into(),
+        ))?)
+    }
+
+    #[cfg(feature = "nostr")]
+    pub fn decrypt_from_nostr(
+        &self,
+        sender_nostr_pubkey: String,
+        payload: Vec<u8>,
+        config: NostrConfig,
+    ) -> Result<NostrDecryptResult, LotlError> {
+        let mut lotl = self.inner.lock().unwrap();
+        let result = self.runtime.block_on(lotl.decrypt_from_nostr(
+            &sender_nostr_pubkey,
+            &payload,
+            &config.into(),
+        ))?;
+        Ok(result.into())
     }
 }
 

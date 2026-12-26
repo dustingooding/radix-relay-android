@@ -18,11 +18,12 @@ Rust-to-Kotlin bridge for the [lotl](https://github.com/dustingooding/lotl) Sign
    mise install
    mise run install-rust-android-targets
    mise run install-uniffi-bindgen
+   mise run install-cargo-ndk
    ```
 
    This installs:
 
-   - Rust 1.89.0 with Android targets
+   - Rust 1.101.0 with Android targets
    - Java 17
    - uniffi-bindgen v0.31.0 (modern version with working CLI)
 
@@ -47,6 +48,18 @@ This will:
 3. Generate Kotlin bindings via UniFFI
 4. Package as Android library
 
+## Testing
+
+```bash
+./gradlew :lotl-bridge:testDebugUnitTest
+```
+
+This builds the Rust library for your own machine and exercises it through the Kotlin bindings, so no device or emulator is needed.
+
+## Database key
+
+`LotlConfig.dbKey` is required. Generate 32 random bytes once and keep them in storage backed by Android Keystore, such as `SecureIdentityStateManager`.
+
 ## Architecture
 
 ```text
@@ -67,5 +80,7 @@ Edit `Cargo.toml` and update the `rev` field:
 [dependencies]
 lotl = { git = "https://github.com/dustingooding/lotl.git", rev = "new-sha-here", features = ["nostr"] }
 ```
+
+Run `cargo update -p lotl` in `lotl-bridge/` and commit `Cargo.lock`, which is needed to resolve withdrawn dependencies.
 
 Then run `./gradlew :lotl-bridge:clean :lotl-bridge:build`

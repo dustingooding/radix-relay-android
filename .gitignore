@@ -67,3 +67,6 @@ tools/arti-build/target/
 
 # Environment configuration
 .envrc
+
+# The Rust lockfile pins dependencies that have been withdrawn from crates.io
+!lotl-bridge/Cargo.lock

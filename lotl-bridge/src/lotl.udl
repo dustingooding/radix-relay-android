@@ -14,6 +14,7 @@ enum LotlError {
 
 dictionary LotlConfig {
   string db_path;
+  bytes db_key;
   string fingerprint_salt;
   string fingerprint_prefix;
 };
@@ -40,6 +41,20 @@ dictionary NostrConfig {
 dictionary NostrKeys {
   string public_key;
   string secret_key;
+};
+
+dictionary NostrBundleInfo {
+  bytes payload;
+  u32 pre_key_id;
+  u32 signed_pre_key_id;
+  u32 kyber_pre_key_id;
+};
+
+dictionary NostrDecryptResult {
+  string fingerprint;
+  bytes plaintext;
+  boolean pre_key_consumed;
+  boolean is_new_contact;
 };
 
 interface Lotl {
@@ -88,5 +103,14 @@ interface Lotl {
   string? get_peer_nostr_pubkey(string fingerprint);
 
   [Throws=LotlError]
-  void store_nostr_identity(string fingerprint, string nostr_pubkey, string derivation_context);
+  NostrBundleInfo generate_nostr_bundle(NostrConfig config);
+
+  [Throws=LotlError]
+  string process_nostr_bundle(bytes bundle, string? alias, NostrConfig config);
+
+  [Throws=LotlError]
+  bytes encrypt_for_nostr(string fingerprint, bytes plaintext, NostrConfig config);
+
+  [Throws=LotlError]
+  NostrDecryptResult decrypt_from_nostr(string sender_nostr_pubkey, bytes payload, NostrConfig config);
 };
