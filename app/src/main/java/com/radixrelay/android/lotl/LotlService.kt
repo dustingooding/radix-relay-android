@@ -1,0 +1,196 @@
+package com.radixrelay.android.lotl
+
+import android.content.Context
+import android.util.Log
+import com.radixrelay.android.favorites.FavoriteRelationship
+import com.radixrelay.android.favorites.FavoritesChangeListener
+import com.radixrelay.android.favorites.FavoritesPersistenceService
+import com.radixrelay.android.identity.SecureIdentityStateManager
+import com.radixrelay.android.model.DeliveryStatus
+import com.radixrelay.android.nostr.Bech32
+import com.radixrelay.android.nostr.NostrEvent
+import com.radixrelay.android.nostr.NostrFilter
+import com.radixrelay.android.nostr.NostrIdentityBridge
+import com.radixrelay.android.nostr.NostrProtocol
+import com.radixrelay.android.nostr.NostrRelayManager
+import com.radixrelay.android.nostr.toHexString
+import com.radixrelay.android.services.AppStateStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.File
+
+/** Connects [LotlMessenger] to relays, favorites, and app storage */
+class LotlService private constructor(private val context: Context) : LotlEnvironment {
+    private val secrets = SecureIdentityStateManager(context).secretStore
+    private val relays = NostrRelayManager.getInstance(context)
+    private val messenger = LotlMessenger(
+        LotlDatabase(File(context.noBackupFilesDir, "lotl.db"), secrets),
+        LotlContacts(secrets),
+        secrets,
+        this
+    )
+
+    /** Runs one task at a time, so that events are handled in the order they were launched */
+    val dispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+
+    @Volatile
+    private var maintenanceJob: Job? = null
+    @Volatile
+    private var republishJob: Job? = null
+    private val introducedTo = mutableSetOf<String>()
+
+    private val favoritesListener = object : FavoritesChangeListener {
+        override fun onFavoriteChanged(noiseKeyHex: String) {
+            scope.launch { introduceToFavorites() }
+        }
+
+        override fun onAllCleared() = Unit
+    }
+
+    /** Starts receiving. Call again to replace [onGiftWrap]. */
+    fun start(onGiftWrap: (NostrEvent) -> Unit) {
+        scope.launch {
+            try {
+                messenger.start()
+            } catch (e: Exception) {
+                Log.e(TAG, "lotl is unavailable: ${e.message}")
+                return@launch
+            }
+            subscribeToMessages(onGiftWrap)
+            messenger.watchMissingBundles()
+            FavoritesPersistenceService.shared.addListener(favoritesListener)
+            introduceToFavorites()
+            startKeyMaintenance()
+        }
+    }
+
+    /** Destroys the lotl identity. Returns when nothing is left on disk. */
+    fun wipe() {
+        maintenanceJob?.cancel()
+        maintenanceJob = null
+        republishJob?.cancel()
+        listOf(MESSAGES_SUBSCRIPTION, BUNDLES_SUBSCRIPTION).forEach(relays::unsubscribe)
+        messenger.wipe()
+        synchronized(introducedTo) { introducedTo.clear() }
+    }
+
+    fun findContact(pubkey: String): LotlContact? = messenger.findContact(pubkey)
+
+    /** See [LotlMessenger.send] */
+    fun send(pubkey: String, packet: String, text: String? = null, messageID: String? = null) {
+        scope.launch { messenger.send(pubkey, packet, text, messageID) }
+    }
+
+    /** Call on [dispatcher] */
+    fun receive(event: NostrEvent): LotlReceipt = messenger.receive(event)
+
+    /** Call on [dispatcher] */
+    fun acceptIntroduction(text: String, senderAccountPubkey: String): Boolean =
+        messenger.acceptIntroduction(text, senderAccountPubkey)
+
+    // MARK: - LotlEnvironment
+
+    // Location relays never see lotl traffic, so they cannot connect it to a place
+    override fun publish(event: NostrEvent) =
+        relays.sendEvent(event, NostrRelayManager.defaultRelays())
+
+    override fun watchBundles(authors: List<String>) {
+        if (authors.isEmpty()) {
+            relays.unsubscribe(BUNDLES_SUBSCRIPTION)
+            return
+        }
+        relays.subscribe(
+            filter = NostrFilter.preKeyBundlesFrom(authors, RadixProtocol.BUNDLE_TAG),
+            id = BUNDLES_SUBSCRIPTION,
+            handler = { event -> scope.launch { messenger.onBundle(event) } },
+            targetRelayUrls = NostrRelayManager.defaultRelays()
+        )
+    }
+
+    /**
+     * Waits for a burst of messages to finish. Relays keep only one of several bundles published
+     * within a second, and it might hold a key that was already used.
+     */
+    override fun onBundleStale() {
+        republishJob?.cancel()
+        republishJob = scope.launch {
+            delay(REPUBLISH_DELAY_MS)
+            messenger.publishBundle()
+        }
+    }
+
+    override fun onSendFailed(messageID: String, reason: String) =
+        AppStateStore.updatePrivateMessageStatus(messageID, DeliveryStatus.Failed(reason))
+
+    override fun currentTimeMillis(): Long = System.currentTimeMillis()
+
+    // MARK: - Helpers
+
+    private fun subscribeToMessages(onGiftWrap: (NostrEvent) -> Unit) {
+        val publicKey = messenger.publicKey ?: return
+        relays.subscribe(
+            filter = NostrFilter.lotlMessagesFor(publicKey, messenger.messagesSinceMs()),
+            id = MESSAGES_SUBSCRIPTION,
+            handler = onGiftWrap,
+            targetRelayUrls = NostrRelayManager.defaultRelays(),
+            onEndOfStoredEvents = { scope.launch { messenger.recordCaughtUp() } }
+        )
+    }
+
+    private fun startKeyMaintenance() {
+        if (maintenanceJob?.isActive == true) return
+        maintenanceJob = scope.launch {
+            while (isActive) {
+                delay(MAINTENANCE_INTERVAL_MS)
+                messenger.maintainKeys()
+            }
+        }
+    }
+
+    /**
+     * Tells mutual favorites which lotl key is ours, once per launch until they use it.
+     *
+     * The introduction travels over NIP-17, because that is the only channel we share so far.
+     */
+    private fun introduceToFavorites() {
+        val identity = NostrIdentityBridge.getCurrentNostrIdentity(context) ?: return
+        FavoritesPersistenceService.shared.getMutualFavorites()
+            .mapNotNull { it.nostrPubkeyHex() }
+            .filter { messenger.findContact(it)?.hasWritten != true }
+            .forEach { recipient ->
+                val introduction = messenger.createIntroduction(identity.publicKeyHex) ?: return
+                val isNew = synchronized(introducedTo) { introducedTo.add(recipient) }
+                if (isNew) {
+                    NostrProtocol.createPrivateMessage(introduction, recipient, identity)
+                        .forEach(::publish)
+                }
+            }
+    }
+
+    companion object {
+        private const val TAG = "LotlService"
+        private const val MESSAGES_SUBSCRIPTION = "lotl-messages"
+        private const val BUNDLES_SUBSCRIPTION = "lotl-bundles"
+        private const val REPUBLISH_DELAY_MS = 3_000L
+        private const val MAINTENANCE_INTERVAL_MS = 24 * 60 * 60 * 1000L
+
+        @Volatile
+        private var instance: LotlService? = null
+
+        fun getInstance(context: Context): LotlService = instance ?: synchronized(this) {
+            instance ?: LotlService(context.applicationContext).also { instance = it }
+        }
+    }
+}
+
+/** The peer's NIP-17 account key, normalized to hex */
+fun FavoriteRelationship.nostrPubkeyHex(): String? = peerNostrPublicKey?.let { key ->
+    if (!key.startsWith("npub1")) return key.lowercase()
+    runCatching { Bech32.decode(key) }.getOrNull()?.second?.toHexString()
+}

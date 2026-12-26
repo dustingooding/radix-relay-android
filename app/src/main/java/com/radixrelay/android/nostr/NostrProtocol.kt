@@ -6,6 +6,17 @@ import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+data class DecryptedPrivateMessage(
+    val content: String,
+    val senderPubkey: String,
+    val sentAtSeconds: Int,
+    /**
+     * Whether the sender's own key sealed the message. The iOS app seals with a throwaway key, so
+     * its messages, and any forgery in its style, only claim to come from [senderPubkey].
+     */
+    val isSenderProven: Boolean
+)
+
 /**
  * NIP-17 Protocol Implementation for Private Direct Messages
  * Compatible with iOS implementation
@@ -56,12 +67,12 @@ object NostrProtocol {
     
     /**
      * Decrypt a received NIP-17 message
-     * Returns (content, senderPubkey, timestamp) or null if decryption fails
+     * Returns null if decryption fails
      */
     fun decryptPrivateMessage(
         giftWrap: NostrEvent,
         recipientIdentity: NostrIdentity
-    ): Triple<String, String, Int>? {
+    ): DecryptedPrivateMessage? {
         Log.v(TAG, "Starting decryption of gift wrap: ${giftWrap.id.take(16)}...")
         
         return try {
@@ -83,7 +94,12 @@ object NostrProtocol {
             
             Log.v(TAG, "Successfully opened seal")
             
-            Triple(rumor.content, rumor.pubkey, rumor.createdAt)
+            DecryptedPrivateMessage(
+                content = rumor.content,
+                senderPubkey = rumor.pubkey,
+                sentAtSeconds = rumor.createdAt,
+                isSenderProven = seal.pubkey == rumor.pubkey
+            )
         } catch (e: Exception) {
             Log.w(TAG, "Failed to decrypt private message: ${e.message}")
             null

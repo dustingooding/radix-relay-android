@@ -97,7 +97,8 @@ class NostrRelayManager private constructor() {
         val handler: (NostrEvent) -> Unit,
         val targetRelayUrls: Set<String>? = null, // null means all relays
         val createdAt: Long = System.currentTimeMillis(),
-        val originGeohash: String? = null // used for logging and grouping
+        val originGeohash: String? = null, // used for logging and grouping
+        val onEndOfStoredEvents: (() -> Unit)? = null
     )
     
     // Event deduplication system
@@ -306,14 +307,16 @@ class NostrRelayManager private constructor() {
         filter: NostrFilter,
         id: String = generateSubscriptionId(),
         handler: (NostrEvent) -> Unit,
-        targetRelayUrls: List<String>? = null
+        targetRelayUrls: List<String>? = null,
+        onEndOfStoredEvents: (() -> Unit)? = null
     ): String {
         // Store subscription info for persistent tracking
         val subscriptionInfo = SubscriptionInfo(
             id = id,
             filter = filter,
             handler = handler,
-            targetRelayUrls = targetRelayUrls?.toSet()
+            targetRelayUrls = targetRelayUrls?.toSet(),
+            onEndOfStoredEvents = onEndOfStoredEvents
         )
         
         activeSubscriptions[id] = subscriptionInfo
@@ -479,6 +482,14 @@ class NostrRelayManager private constructor() {
         }
     }
     
+    /**
+     * Forget sent and unsent events, which are otherwise sent again on every reconnection.
+     * After a panic wipe that would connect the old identity to the new one.
+     */
+    fun clearQueuedEvents() {
+        synchronized(messageQueueLock) { messageQueue.clear() }
+    }
+
     /**
      * Get detailed status for all relays
      */
@@ -707,6 +718,10 @@ class NostrRelayManager private constructor() {
                 
                 is NostrResponse.EndOfStoredEvents -> {
                     Log.v(TAG, "End of stored events for subscription: ${response.subscriptionId}")
+                    // Same dispatcher as event handlers, so this runs after the stored events
+                    activeSubscriptions[response.subscriptionId]?.onEndOfStoredEvents?.let { callback ->
+                        scope.launch(Dispatchers.Main) { callback() }
+                    }
                 }
                 
                 is NostrResponse.Ok -> {

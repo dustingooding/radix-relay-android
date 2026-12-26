@@ -8,6 +8,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.viewModelScope
+import com.radixrelay.android.lotl.LotlService
 import com.radixrelay.android.nostr.GeohashMessageHandler
 import com.radixrelay.android.nostr.GeohashRepository
 import com.radixrelay.android.nostr.NostrDirectMessageHandler
@@ -83,8 +84,9 @@ class GeohashViewModel(
                 pubkey = identity.publicKeyHex,
                 sinceMs = System.currentTimeMillis() - 172800000L,
                 id = "chat-messages",
-                handler = { event -> dmHandler.onGiftWrap(event, "", identity) } // geohash="" means global account DM (not geohash identity)
+                handler = { event -> dmHandler.onAccountGiftWrap(event, identity) }
             )
+            LotlService.getInstance(getApplication()).start { event -> dmHandler.onAccountGiftWrap(event, identity) }
         }
         try {
             locationChannelManager = com.radixrelay.android.geohash.LocationChannelManager.getInstance(getApplication())
@@ -158,6 +160,10 @@ class GeohashViewModel(
         GeohashAliasRegistry.clear()
         GeohashConversationRegistry.clear()
         subscriptionManager.disconnect()
+        NostrRelayManager.getInstance(getApplication()).run {
+            clearQueuedEvents()
+            clearDeduplicationCache()
+        }
         currentGeohashSubId = null
         currentDmSubId = null
         geoTimer?.cancel()
