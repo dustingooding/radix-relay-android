@@ -1,6 +1,7 @@
 namespace lotl {
   string lib_name();
   string lib_version();
+  u64 nostr_timestamp_jitter_seconds();
   [Throws=LotlError]
   bytes bundle_identity_key(bytes bundle_bytes);
   [Throws=LotlError]
@@ -38,11 +39,6 @@ dictionary NostrConfig {
   string bundle_tag;
 };
 
-dictionary NostrKeys {
-  string public_key;
-  string secret_key;
-};
-
 dictionary NostrBundleInfo {
   bytes payload;
   u32 pre_key_id;
@@ -55,6 +51,14 @@ dictionary NostrDecryptResult {
   bytes plaintext;
   boolean pre_key_consumed;
   boolean is_new_contact;
+  u64 sent_at_ms;
+};
+
+[Enum]
+interface NostrUnwrapResult {
+  Message(NostrDecryptResult message);
+  AlreadyProcessed();
+  NotLotl();
 };
 
 interface Lotl {
@@ -97,7 +101,10 @@ interface Lotl {
   sequence<ContactInfo> list_contacts();
 
   [Throws=LotlError]
-  NostrKeys derive_nostr_keypair(NostrConfig config);
+  string nostr_public_key(NostrConfig config);
+
+  [Throws=LotlError]
+  string sign_nostr_event(u16 kind, sequence<sequence<string>> tags, string content, NostrConfig config);
 
   [Throws=LotlError]
   string? get_peer_nostr_pubkey(string fingerprint);
@@ -109,8 +116,8 @@ interface Lotl {
   string process_nostr_bundle(bytes bundle, string? alias, NostrConfig config);
 
   [Throws=LotlError]
-  bytes encrypt_for_nostr(string fingerprint, bytes plaintext, NostrConfig config);
+  string wrap_for_nostr(string fingerprint, bytes plaintext, NostrConfig config);
 
   [Throws=LotlError]
-  NostrDecryptResult decrypt_from_nostr(string sender_nostr_pubkey, bytes payload, NostrConfig config);
+  NostrUnwrapResult unwrap_from_nostr(string event_json, NostrConfig config);
 };

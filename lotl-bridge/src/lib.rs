@@ -1,3 +1,5 @@
+#[cfg(feature = "nostr")]
+use nostr::JsonUtil;
 use std::sync::{Arc, Mutex};
 use tokio::runtime::Runtime;
 
@@ -101,22 +103,6 @@ impl From<NostrConfig> for lotl::integrations::nostr::NostrConfig {
 }
 
 #[cfg(feature = "nostr")]
-pub struct NostrKeys {
-    pub public_key: String,
-    pub secret_key: String,
-}
-
-#[cfg(feature = "nostr")]
-impl From<lotl::integrations::nostr::NostrKeys> for NostrKeys {
-    fn from(keys: lotl::integrations::nostr::NostrKeys) -> Self {
-        NostrKeys {
-            public_key: keys.public_key.to_hex(),
-            secret_key: keys.secret_key.to_secret_hex(),
-        }
-    }
-}
-
-#[cfg(feature = "nostr")]
 pub struct NostrBundleInfo {
     pub payload: Vec<u8>,
     pub pre_key_id: u32,
@@ -142,6 +128,8 @@ pub struct NostrDecryptResult {
     pub plaintext: Vec<u8>,
     pub pre_key_consumed: bool,
     pub is_new_contact: bool,
+    /// Sender's own claim, in milliseconds since the Unix epoch
+    pub sent_at_ms: u64,
 }
 
 #[cfg(feature = "nostr")]
@@ -152,6 +140,27 @@ impl From<lotl::NostrDecryptResult> for NostrDecryptResult {
             plaintext: result.plaintext,
             pre_key_consumed: result.pre_key_consumed,
             is_new_contact: result.is_new_contact,
+            sent_at_ms: result.sent_at_ms,
+        }
+    }
+}
+
+#[cfg(feature = "nostr")]
+pub enum NostrUnwrapResult {
+    Message { message: NostrDecryptResult },
+    AlreadyProcessed,
+    NotLotl,
+}
+
+#[cfg(feature = "nostr")]
+impl From<lotl::NostrUnwrapResult> for NostrUnwrapResult {
+    fn from(result: lotl::NostrUnwrapResult) -> Self {
+        match result {
+            lotl::NostrUnwrapResult::Message(message) => {
+                NostrUnwrapResult::Message { message: message.into() }
+            }
+            lotl::NostrUnwrapResult::AlreadyProcessed => NostrUnwrapResult::AlreadyProcessed,
+            lotl::NostrUnwrapResult::NotLotl => NostrUnwrapResult::NotLotl,
         }
     }
 }
@@ -247,11 +256,33 @@ impl Lotl {
     }
 
     #[cfg(feature = "nostr")]
-    pub fn derive_nostr_keypair(&self, config: NostrConfig) -> Result<NostrKeys, LotlError> {
+    pub fn nostr_public_key(&self, config: NostrConfig) -> Result<String, LotlError> {
         let lotl = self.inner.lock().unwrap();
-        let lotl_config: lotl::integrations::nostr::NostrConfig = config.into();
-        let keys = lotl.derive_nostr_keypair(&lotl_config)?;
-        Ok(keys.into())
+        Ok(lotl.derive_nostr_keypair(&config.into())?.public_key.to_hex())
+    }
+
+    /// Signs an event with the local Nostr key, which never leaves Rust
+    #[cfg(feature = "nostr")]
+    pub fn sign_nostr_event(
+        &self,
+        kind: u16,
+        tags: Vec<Vec<String>>,
+        content: String,
+        config: NostrConfig,
+    ) -> Result<String, LotlError> {
+        let keys = {
+            let lotl = self.inner.lock().unwrap();
+            nostr::Keys::new(lotl.derive_nostr_keypair(&config.into())?.secret_key)
+        };
+        let tags = tags
+            .iter()
+            .map(|tag| nostr::Tag::parse(tag))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| LotlError::Error(format!("Invalid Nostr tag: {e}")))?;
+        let event = nostr::EventBuilder::new(nostr::Kind::from(kind), content, tags)
+            .to_event(&keys)
+            .map_err(|e| LotlError::Error(format!("Failed to sign Nostr event: {e}")))?;
+        Ok(event.as_json())
     }
 
     #[cfg(feature = "nostr")]
@@ -281,36 +312,36 @@ impl Lotl {
         Ok(self.runtime.block_on(lotl.process_nostr_bundle(&bundle, alias, &config.into()))?)
     }
 
+    /// Returns a gift-wrap event as JSON, ready to publish
     #[cfg(feature = "nostr")]
-    pub fn encrypt_for_nostr(
+    pub fn wrap_for_nostr(
         &self,
         fingerprint: String,
         plaintext: Vec<u8>,
         config: NostrConfig,
-    ) -> Result<Vec<u8>, LotlError> {
+    ) -> Result<String, LotlError> {
         let mut lotl = self.inner.lock().unwrap();
-        Ok(self.runtime.block_on(lotl.encrypt_for_nostr(
-            &fingerprint,
-            &plaintext,
-            &config.into(),
-        ))?)
+        Ok(self
+            .runtime
+            .block_on(lotl.wrap_for_nostr(&fingerprint, &plaintext, &config.into()))?)
     }
 
     #[cfg(feature = "nostr")]
-    pub fn decrypt_from_nostr(
+    pub fn unwrap_from_nostr(
         &self,
-        sender_nostr_pubkey: String,
-        payload: Vec<u8>,
+        event_json: String,
         config: NostrConfig,
-    ) -> Result<NostrDecryptResult, LotlError> {
+    ) -> Result<NostrUnwrapResult, LotlError> {
         let mut lotl = self.inner.lock().unwrap();
-        let result = self.runtime.block_on(lotl.decrypt_from_nostr(
-            &sender_nostr_pubkey,
-            &payload,
-            &config.into(),
-        ))?;
+        let result = self.runtime.block_on(lotl.unwrap_from_nostr(&event_json, &config.into()))?;
         Ok(result.into())
     }
+}
+
+/// How far before the last connection a message subscription must start
+#[cfg(feature = "nostr")]
+pub fn nostr_timestamp_jitter_seconds() -> u64 {
+    lotl::integrations::nostr::NOSTR_TIMESTAMP_JITTER.as_secs()
 }
 
 pub fn lib_name() -> String {

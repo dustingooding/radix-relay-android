@@ -10,10 +10,12 @@ name = "lotl_bridge"
 
 [features]
 default = ["nostr"]
-nostr = []
+nostr = ["dep:nostr"]
 
 [dependencies]
-lotl = { git = "https://github.com/dustingooding/lotl.git", rev = "11c032b91dc493070f9e1e2140c1b341c0efd29f", features = ["nostr"] }
+lotl = { git = "https://github.com/dustingooding/lotl.git", rev = "f1335da911901aec6f7d5228d87d069f3201e4dc", features = ["nostr"] }
+# Must match the version that lotl uses, because key types cross between them
+nostr = { version = "0.35", optional = true }
 uniffi = "0.31"
 tokio = { version = "1.0", features = ["rt", "rt-multi-thread", "macros"] }
 thiserror = "1.0"
