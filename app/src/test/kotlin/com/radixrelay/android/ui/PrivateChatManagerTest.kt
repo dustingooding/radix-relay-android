@@ -1,0 +1,40 @@
+package com.radixrelay.android.ui
+
+import android.app.Application
+import com.radixrelay.android.model.BitchatMessage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import java.util.Date
+
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class)
+class PrivateChatManagerTest {
+    private val state = ChatState(CoroutineScope(Dispatchers.Unconfined))
+    private val noSessions = object : NoiseSessionDelegate {
+        override fun hasEstablishedSession(peerID: String) = false
+        override fun initiateHandshake(peerID: String) = Unit
+        override fun getMyPeerID() = "0000000000000000"
+    }
+    private val manager = PrivateChatManager(
+        state, MessageManager(state), DataManager(RuntimeEnvironment.getApplication()), noSessions
+    )
+
+    @Test
+    fun `opening a chat leaves other people's conversations alone`() {
+        val stranger = "nostr_0123456789abcdef"
+        val message = BitchatMessage(
+            sender = "stranger", content = "hi", timestamp = Date(1), isRelay = false, senderPeerID = stranger
+        )
+        state.setPrivateChats(mapOf(stranger to listOf(message)))
+
+        manager.consolidateNostrTempConversationIfNeeded("a".repeat(64))
+
+        assertEquals(mapOf(stranger to listOf(message)), state.getPrivateChatsValue())
+    }
+}

@@ -2,6 +2,7 @@ package com.radixrelay.android.services
 
 import com.radixrelay.android.model.BitchatMessage
 import com.radixrelay.android.model.DeliveryStatus
+import com.radixrelay.android.model.insertByTimestamp
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,8 +47,8 @@ object AppStateStore {
             if (seenMessageIds.contains(msg.id)) return
             seenMessageIds.add(msg.id)
             val map = _privateMessages.value.toMutableMap()
-            val list = (map[peerID] ?: emptyList()) + msg
-            map[peerID] = list
+            val list = map[peerID] ?: emptyList()
+            map[peerID] = if (peerID.startsWith("nostr_")) list.insertByTimestamp(msg) else list + msg
             _privateMessages.value = map
         }
     }
@@ -72,7 +73,8 @@ object AppStateStore {
                 if (idx >= 0) {
                     val current = list[idx].deliveryStatus
                     // Do not downgrade (e.g., Read -> Delivered)
-                    if (statusPriority(status) >= statusPriority(current)) {
+                    val isUnsent = status is DeliveryStatus.Failed && current is DeliveryStatus.Sending
+                    if (isUnsent || statusPriority(status) >= statusPriority(current)) {
                         list[idx] = list[idx].copy(deliveryStatus = status)
                         map[peer] = list
                         changed = true

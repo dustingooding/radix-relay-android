@@ -2,6 +2,7 @@ package com.radixrelay.android.ui
 
 import com.radixrelay.android.model.BitchatMessage
 import com.radixrelay.android.model.DeliveryStatus
+import com.radixrelay.android.model.mergeByTimestamp
 import com.radixrelay.android.mesh.PeerFingerprintManager
 import java.security.MessageDigest
 
@@ -423,7 +424,7 @@ class PrivateChatManager(
 
     // MARK: - Consolidation
 
-    private fun consolidateNostrTempConversationIfNeeded(targetPeerID: String) {
+    internal fun consolidateNostrTempConversationIfNeeded(targetPeerID: String) {
         // If target is a mesh/noise-based peerID, merge any messages from its temp Nostr key
         if (targetPeerID.startsWith("nostr_")) return
 
@@ -444,22 +445,16 @@ class PrivateChatManager(
             }
         } catch (_: Exception) { }
 
-        // Also merge any directly-addressed temp key used by incoming messages (without mapping yet)
-        // Search existing chats for keys that begin with "nostr_" and have messages from the same nickname
-        state.getPrivateChatsValue().keys.filter { it.startsWith("nostr_") }.forEach { tempKey ->
-            if (!tryMergeKeys.contains(tempKey)) tryMergeKeys.add(tempKey)
-        }
-
         if (tryMergeKeys.isEmpty()) return
 
         val currentChats = state.getPrivateChatsValue().toMutableMap()
-        val targetList = currentChats[targetPeerID]?.toMutableList() ?: mutableListOf()
+        var targetList = currentChats[targetPeerID] ?: emptyList()
 
         var didMerge = false
         tryMergeKeys.forEach { tempKey ->
             val tempList = currentChats[tempKey]
             if (!tempList.isNullOrEmpty()) {
-                targetList.addAll(tempList)
+                targetList = targetList.mergeByTimestamp(tempList)
                 currentChats.remove(tempKey)
                 didMerge = true
             }
