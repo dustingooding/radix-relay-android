@@ -20,10 +20,13 @@ runs:
         mise run install-uniffi-bindgen
         mise run install-cargo-ndk
 
-    - name: Setup Android NDK
-      uses: nttld/setup-ndk@v1
-      with:
-        ndk-version: r27c
+    # Gradle looks for this version, set in lotl-bridge/build.gradle.kts, inside the SDK
+    - name: Install Android NDK
+      shell: bash
+      run: |
+        sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+        yes | "$sdkmanager" --licenses > /dev/null || true
+        "$sdkmanager" --install "ndk;27.2.12479018"
 
     - name: Cache cargo
       uses: actions/cache@v4
