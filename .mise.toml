@@ -1,6 +1,6 @@
 [tools]
 java = "17"
-rust = { version = "1.89.0" }
+rust = { version = "1.101.0" }
 "protoc" = "28.3"
 
 [env]
@@ -18,5 +18,9 @@ rustup target add x86_64-linux-android
 [tasks.install-uniffi-bindgen]
 description = "Install uniffi-bindgen CLI"
 run = """
-cargo install --git https://github.com/mozilla/uniffi-rs --tag v0.31.0 --bin uniffi-bindgen --features cli uniffi
+cargo install --locked --git https://github.com/mozilla/uniffi-rs --tag v0.31.0 --bin uniffi-bindgen --features cli uniffi
 """
+
+[tasks.install-cargo-ndk]
+description = "Install cargo-ndk, which builds Rust for Android"
+run = "cargo install --locked cargo-ndk@4.1.2"

@@ -1,6 +1,6 @@
 plugins {
     id("com.android.library")
-    id("org.mozilla.rust-android-gradle.rust-android") version "0.9.4"
+    id("org.jetbrains.kotlin.android")
 }
 
 android {
@@ -23,6 +23,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_1_8
     }
 
+    kotlinOptions {
+        jvmTarget = "1.8"
+    }
+
     lint {
         disable += "NewApi"
     }
@@ -30,22 +34,35 @@ android {
     ndkVersion = "27.2.12479018"
 }
 
-cargo {
-    module = "."
-    libname = "lotl_bridge"
-    targets = listOf("arm64", "x86_64", "arm", "x86")
-    profile = "release"
-    pythonCommand = "python3"
+val jniLibsDir = layout.buildDirectory.dir("rustJniLibs")
+val androidAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+
+android.sourceSets.getByName("main").jniLibs.srcDir(jniLibsDir)
+
+val cargoBuild = tasks.register<Exec>("cargoBuild") {
+    description = "Build the Rust library for every Android architecture"
+    group = "rust"
+    dependsOn("checkRustTools")
+
+    inputs.files("Cargo.toml", "Cargo.lock", "build.rs")
+    inputs.files("src/lib.rs", "src/lotl.udl").withPropertyName("rustSources")
+    outputs.dir(jniLibsDir)
+
+    environment("ANDROID_NDK_HOME", android.ndkDirectory.absolutePath)
+    commandLine(
+        listOf("cargo", "ndk", "--platform", "26") +
+            androidAbis.flatMap { listOf("--target", it) } +
+            listOf("--output-dir", jniLibsDir.get().asFile.absolutePath) +
+            listOf("build", "--release", "--locked")
+    )
 }
 
-afterEvaluate {
-    android.libraryVariants.all {
-        val buildTask = tasks.named("cargoBuild")
-        val variantName = name.replaceFirstChar { it.uppercase() }
-        tasks.named("merge${variantName}JniLibFolders") {
-            dependsOn(buildTask)
-        }
-    }
+tasks.named("preBuild").configure {
+    dependsOn("generateUniffiBindings")
+}
+
+tasks.matching { it.name.matches(Regex("merge.*JniLibFolders")) }.configureEach {
+    dependsOn(cargoBuild)
 }
 
 tasks.register("checkRustTools") {
@@ -55,7 +72,8 @@ tasks.register("checkRustTools") {
     doLast {
         val tools = mapOf(
             "cargo" to "Run: mise install",
-            "uniffi-bindgen" to "Run: mise install"
+            "cargo-ndk" to "Run: mise run install-cargo-ndk",
+            "uniffi-bindgen" to "Run: mise run install-uniffi-bindgen"
         )
 
         tools.forEach { (tool, instruction) ->
@@ -73,13 +91,12 @@ tasks.register("checkRustTools") {
 tasks.register<Exec>("generateUniffiBindings") {
     description = "Generate Kotlin bindings from UniFFI"
     group = "rust"
-    dependsOn("checkRustTools", "cargoBuild")
+    dependsOn("checkRustTools")
 
     val outDir = file("src/main/java")
     val udlFile = file("src/lotl.udl")
-    val libFile = file("target/aarch64-linux-android/release/liblotl_bridge.so")
 
-    inputs.file(udlFile)
+    inputs.files(udlFile, "uniffi.toml")
     outputs.dir(outDir)
 
     doFirst {
@@ -90,15 +107,31 @@ tasks.register<Exec>("generateUniffiBindings") {
         "uniffi-bindgen",
         "generate",
         "--language", "kotlin",
+        "--config", file("uniffi.toml").absolutePath,
         "--out-dir", outDir.absolutePath,
         udlFile.absolutePath
     )
 }
 
-tasks.named("preBuild").configure {
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
     dependsOn("generateUniffiBindings")
+}
+
+val buildHostLibrary = tasks.register<Exec>("buildHostLibrary") {
+    description = "Build the Rust library for this machine, so unit tests can load it"
+    group = "rust"
+    commandLine("cargo", "build", "--locked")
+}
+
+tasks.withType<Test>().configureEach {
+    dependsOn(buildHostLibrary)
+    systemProperty("jna.library.path", file("target/debug").absolutePath)
+    // Unoptimized post-quantum crypto overflows the default 1 MB stack; release builds need far less
+    jvmArgs("-Xss4m")
 }
 
 dependencies {
     implementation("net.java.dev.jna:jna:5.14.0@aar")
+    testImplementation("net.java.dev.jna:jna:5.14.0")
+    testImplementation(libs.junit)
 }

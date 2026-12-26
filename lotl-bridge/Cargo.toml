@@ -13,7 +13,7 @@ default = ["nostr"]
 nostr = []
 
 [dependencies]
-lotl = { git = "https://github.com/dustingooding/lotl.git", rev = "61a0500a19de546efbfb5c8e865b37bcdfccb415", features = ["nostr"] }
+lotl = { git = "https://github.com/dustingooding/lotl.git", rev = "11c032b91dc493070f9e1e2140c1b341c0efd29f", features = ["nostr"] }
 uniffi = "0.31"
 tokio = { version = "1.0", features = ["rt", "rt-multi-thread", "macros"] }
 thiserror = "1.0"

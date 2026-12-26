@@ -18,6 +18,7 @@ runs:
         mise install
         mise run install-rust-android-targets
         mise run install-uniffi-bindgen
+        mise run install-cargo-ndk
 
     - name: Setup Android NDK
       uses: nttld/setup-ndk@v1
