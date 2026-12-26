@@ -1,5 +1,6 @@
 package com.radixrelay.android.services
 
+import com.radixrelay.android.model.mergeByTimestamp
 import com.radixrelay.android.ui.ChatState
 
 object ConversationAliasResolver {
@@ -48,19 +49,18 @@ object ConversationAliasResolver {
     ) {
         if (keysToMerge.isEmpty()) return
         val currentChats = state.getPrivateChatsValue().toMutableMap()
-        val targetList = currentChats[targetPeerID]?.toMutableList() ?: mutableListOf()
+        var targetList = currentChats[targetPeerID] ?: emptyList()
         var didMerge = false
         keysToMerge.distinct().forEach { key ->
             if (key == targetPeerID) return@forEach
             val list = currentChats[key]
             if (!list.isNullOrEmpty()) {
-                targetList.addAll(list)
+                targetList = targetList.mergeByTimestamp(list)
                 currentChats.remove(key)
                 didMerge = true
             }
         }
         if (didMerge) {
-            // Preserve arrival order; do not sort by timestamp
             currentChats[targetPeerID] = targetList
             state.setPrivateChats(currentChats)
 

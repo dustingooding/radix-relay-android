@@ -2,6 +2,7 @@ package com.radixrelay.android.ui
 
 import com.radixrelay.android.model.BitchatMessage
 import com.radixrelay.android.model.DeliveryStatus
+import com.radixrelay.android.model.insertByTimestamp
 import java.util.*
 import java.util.Collections
 
@@ -105,9 +106,9 @@ class MessageManager(private val state: ChatState) {
             currentPrivateChats[peerID] = mutableListOf()
         }
         
-        val chatMessages = currentPrivateChats[peerID]?.toMutableList() ?: mutableListOf()
-        chatMessages.add(message)
-        currentPrivateChats[peerID] = chatMessages
+        val chatMessages = currentPrivateChats[peerID] ?: emptyList()
+        currentPrivateChats[peerID] =
+            if (peerID.startsWith("nostr_")) chatMessages.insertByTimestamp(message) else chatMessages + message
         state.setPrivateChats(currentPrivateChats)
         // Reflect into process-wide store
         try { com.radixrelay.android.services.AppStateStore.addPrivateMessage(peerID, message) } catch (_: Exception) { }
@@ -126,9 +127,9 @@ class MessageManager(private val state: ChatState) {
         if (!currentPrivateChats.containsKey(peerID)) {
             currentPrivateChats[peerID] = mutableListOf()
         }
-        val chatMessages = currentPrivateChats[peerID]?.toMutableList() ?: mutableListOf()
-        chatMessages.add(message)
-        currentPrivateChats[peerID] = chatMessages
+        val chatMessages = currentPrivateChats[peerID] ?: emptyList()
+        currentPrivateChats[peerID] =
+            if (peerID.startsWith("nostr_")) chatMessages.insertByTimestamp(message) else chatMessages + message
         state.setPrivateChats(currentPrivateChats)
         // Reflect into process-wide store
         try { com.radixrelay.android.services.AppStateStore.addPrivateMessage(peerID, message) } catch (_: Exception) { }
@@ -226,7 +227,8 @@ class MessageManager(private val state: ChatState) {
 
     private fun chooseStatus(old: DeliveryStatus?, new: DeliveryStatus): DeliveryStatus? {
         // Never downgrade (e.g., Read -> Delivered). Keep the higher priority.
-        return if (statusPriority(new) >= statusPriority(old)) new else old
+        val isUnsent = new is DeliveryStatus.Failed && old is DeliveryStatus.Sending
+        return if (isUnsent || statusPriority(new) >= statusPriority(old)) new else old
     }
 
     fun updateMessageDeliveryStatus(messageID: String, status: DeliveryStatus) {
