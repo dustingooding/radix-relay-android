@@ -16,6 +16,7 @@
 -keep class com.radixrelay.android.favorites.** { *; }
 -keep class com.radixrelay.android.nostr.** { *; }
 -keep class com.radixrelay.android.identity.** { *; }
+-keep class com.radixrelay.android.lotl.** { *; }
 
 # Keep Tor implementation (always included)
 -keep class com.radixrelay.android.net.RealTorProvider { *; }
