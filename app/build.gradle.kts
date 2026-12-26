@@ -86,6 +86,16 @@ android {
     }
 }
 
+tasks.withType<Test>().configureEach {
+    dependsOn(":lotl-bridge:buildHostLibrary")
+    systemProperty(
+        "jna.library.path",
+        rootProject.file("lotl-bridge/target/debug").absolutePath
+    )
+    // Unoptimized post-quantum crypto overflows the default 1 MB stack
+    jvmArgs("-Xss4m")
+}
+
 dependencies {
     // lotl Signal Protocol bridge
     implementation(project(":lotl-bridge"))
@@ -150,6 +160,8 @@ dependencies {
     
     // Testing
     testImplementation(libs.bundles.testing)
+    // Loads the native lotl library on this machine
+    testImplementation("net.java.dev.jna:jna:5.14.0")
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.bundles.compose.testing)
     debugImplementation(libs.androidx.compose.ui.tooling)
