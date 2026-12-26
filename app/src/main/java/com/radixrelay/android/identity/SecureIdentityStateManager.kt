@@ -386,6 +386,21 @@ class SecureIdentityStateManager(private val context: Context) {
     
     // MARK: - Public SharedPreferences Access (for favorites and Nostr data)
     
+    /** Access for values that must be on disk before the app relies on them */
+    val secretStore: SecretStore = object : SecretStore {
+        override fun get(key: String): String? = prefs.getString(key, null)
+
+        override fun put(key: String, value: String) {
+            check(prefs.edit().putString(key, value).commit()) { "Could not store $key" }
+        }
+
+        override fun remove(vararg keys: String) {
+            val editor = prefs.edit()
+            keys.forEach { editor.remove(it) }
+            check(editor.commit()) { "Could not remove secure values" }
+        }
+    }
+
     /**
      * Store a string value in secure preferences
      */

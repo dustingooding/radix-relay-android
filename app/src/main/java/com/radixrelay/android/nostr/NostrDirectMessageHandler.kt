@@ -2,6 +2,11 @@ package com.radixrelay.android.nostr
 
 import android.app.Application
 import android.util.Log
+import com.radixrelay.android.favorites.FavoritesPersistenceService
+import com.radixrelay.android.lotl.LotlMessenger
+import com.radixrelay.android.lotl.LotlReceipt
+import com.radixrelay.android.lotl.LotlService
+import com.radixrelay.android.lotl.nostrPubkeyHex
 import com.radixrelay.android.model.BitchatFilePacket
 import com.radixrelay.android.model.BitchatMessage
 import com.radixrelay.android.model.DeliveryStatus
@@ -28,9 +33,15 @@ class NostrDirectMessageHandler(
     private val repo: GeohashRepository,
     private val dataManager: com.radixrelay.android.ui.DataManager
 ) {
-    companion object { private const val TAG = "NostrDirectMessageHandler" }
+    companion object {
+        private const val TAG = "NostrDirectMessageHandler"
+        private const val PACKET_PREFIX = "bitchat1:"
+    }
 
     private val seenStore by lazy { SeenMessageStore.getInstance(application) }
+    private val lotl by lazy { LotlService.getInstance(application) }
+    private val nostrTransport by lazy { NostrTransport.getInstance(application) }
+    private val reportedDowngrades = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     // Simple event deduplication
     private val processedIds = ArrayDeque<String>()
@@ -48,6 +59,121 @@ class NostrDirectMessageHandler(
         return false
     }
 
+    /** Handles a gift wrap for either of our account keys: lotl's, or the one used for NIP-17 */
+    fun onAccountGiftWrap(giftWrap: NostrEvent, identity: NostrIdentity) {
+        scope.launch(lotl.dispatcher) {
+            try {
+                when (val receipt = lotl.receive(giftWrap)) {
+                    is LotlReceipt.Message -> onLotlMessage(giftWrap.id, receipt)
+                    is LotlReceipt.Nothing -> Unit
+                    is LotlReceipt.NotLotl -> onGiftWrap(giftWrap, "", identity)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "onAccountGiftWrap error: ${e.message}")
+            }
+        }
+    }
+
+    private suspend fun onLotlMessage(eventID: String, receipt: LotlReceipt.Message) {
+        val senderPubkey = receipt.contact.conversationPubkey
+        if (dataManager.isGeohashUserBlocked(senderPubkey)) return
+
+        val convKey = registerConversation(senderPubkey)
+        val senderNickname = favoriteWithPubkey(senderPubkey)?.peerNickname
+            ?: receipt.fingerprint.take(12)
+        repo.cacheNickname(senderPubkey, senderNickname)
+        val sentAt = Date(receipt.sentAtMs)
+
+        if (!receipt.text.startsWith(PACKET_PREFIX)) {
+            showPrivateMessage(eventID, receipt.text, convKey, senderNickname, sentAt)
+            return
+        }
+        val payload = decodePacket(receipt.text) ?: return
+        if (payload.type == NoisePayloadType.PRIVATE_MESSAGE) {
+            val content = PrivateMessagePacket.decode(payload.data)?.content ?: return
+            if (updateFavorite(content, senderPubkey)) return
+        }
+        processNoisePayload(payload, convKey, senderNickname, sentAt) { type, messageID ->
+            nostrTransport.sendAckToLotlContact(type, messageID, senderPubkey)
+        }
+    }
+
+    /** Applies a favorite notification. Returns false if the message is something else. */
+    private fun updateFavorite(content: String, senderPubkey: String): Boolean {
+        val isFavorite = content.startsWith("[FAVORITED]")
+        if (!isFavorite && !content.startsWith("[UNFAVORITED]")) return false
+        favoriteWithPubkey(senderPubkey)?.let {
+            FavoritesPersistenceService.shared.updatePeerFavoritedUs(it.peerNoisePublicKey, isFavorite)
+        }
+        return true
+    }
+
+    private fun favoriteWithPubkey(pubkey: String) =
+        FavoritesPersistenceService.shared.getOurFavorites().firstOrNull { it.nostrPubkeyHex() == pubkey }
+
+    private suspend fun onIntroduction(message: DecryptedPrivateMessage) {
+        val isFromFavorite = favoriteWithPubkey(message.senderPubkey) != null
+        if (!message.isSenderProven || !isFromFavorite) {
+            Log.w(TAG, "Ignored a lotl introduction from an unproven or unknown sender")
+            return
+        }
+        withContext(lotl.dispatcher) {
+            lotl.acceptIntroduction(message.content, message.senderPubkey)
+        }
+    }
+
+    /**
+     * Refuses NIP-17 messages from contacts who write to us over lotl. Anyone can forge the sender
+     * of a NIP-17 message in the iOS app's style, and a real contact has no reason to go back.
+     */
+    private suspend fun refuseDowngrade(payload: NoisePayload, senderPubkey: String) {
+        Log.w(TAG, "Refused a NIP-17 message in the name of a lotl contact")
+        if (payload.type != NoisePayloadType.PRIVATE_MESSAGE || !reportedDowngrades.add(senderPubkey)) return
+        showPrivateMessage(
+            id = java.util.UUID.randomUUID().toString(),
+            content = "refused a message that claims to be from this contact but lacks their usual encryption.",
+            convKey = registerConversation(senderPubkey),
+            senderNickname = "system",
+            timestamp = Date()
+        )
+    }
+
+    private suspend fun showPrivateMessage(
+        id: String,
+        content: String,
+        convKey: String,
+        senderNickname: String,
+        timestamp: Date
+    ) {
+        val message = BitchatMessage(
+            id = id,
+            sender = senderNickname,
+            content = content,
+            timestamp = timestamp,
+            isRelay = false,
+            isPrivate = true,
+            recipientNickname = state.getNicknameValue(),
+            senderPeerID = convKey
+        )
+        withContext(Dispatchers.Main) {
+            privateChatManager.handleIncomingPrivateMessage(message, seenStore.hasRead(id))
+        }
+    }
+
+    private fun registerConversation(senderPubkey: String): String {
+        val convKey = "nostr_${senderPubkey.take(16)}"
+        repo.putNostrKeyMapping(convKey, senderPubkey)
+        GeohashAliasRegistry.put(convKey, senderPubkey)
+        return convKey
+    }
+
+    private fun decodePacket(content: String): NoisePayload? {
+        val packetData = base64URLDecode(content.removePrefix(PACKET_PREFIX)) ?: return null
+        val packet = BitchatPacket.fromBinaryData(packetData) ?: return null
+        if (packet.type != com.radixrelay.android.protocol.MessageType.NOISE_ENCRYPTED.value) return null
+        return NoisePayload.decode(packet.payload)
+    }
+
     fun onGiftWrap(giftWrap: NostrEvent, geohash: String, identity: NostrIdentity) {
         scope.launch(Dispatchers.Default) {
             try {
@@ -62,24 +188,26 @@ class NostrDirectMessageHandler(
                     return@launch
                 }
 
-                val (content, senderPubkey, rumorTimestamp) = decryptResult
+                val (content, senderPubkey, sentAtSeconds) = decryptResult
 
                 // If sender is blocked for geohash contexts, drop any events from this pubkey
                 // Applies to both geohash DMs (geohash != "") and account DMs (geohash == "")
                 if (dataManager.isGeohashUserBlocked(senderPubkey)) return@launch
-                if (!content.startsWith("bitchat1:")) return@launch
+                if (geohash.isEmpty() && content.startsWith(LotlMessenger.INTRODUCTION_PREFIX)) {
+                    onIntroduction(decryptResult)
+                    return@launch
+                }
+                if (!content.startsWith(PACKET_PREFIX)) return@launch
 
-                val base64Content = content.removePrefix("bitchat1:")
-                val packetData = base64URLDecode(base64Content) ?: return@launch
-                val packet = BitchatPacket.fromBinaryData(packetData) ?: return@launch
+                val noisePayload = decodePacket(content) ?: return@launch
+                // The gift wrap's own timestamp is random
+                val messageTimestamp = Date(minOf(sentAtSeconds * 1000L, System.currentTimeMillis()))
+                if (geohash.isEmpty() && lotl.findContact(senderPubkey)?.hasWritten == true) {
+                    refuseDowngrade(noisePayload, senderPubkey)
+                    return@launch
+                }
 
-                if (packet.type != com.radixrelay.android.protocol.MessageType.NOISE_ENCRYPTED.value) return@launch
-
-                val noisePayload = NoisePayload.decode(packet.payload) ?: return@launch
-                val messageTimestamp = Date(giftWrap.createdAt * 1000L)
-                val convKey = "nostr_${senderPubkey.take(16)}"
-                repo.putNostrKeyMapping(convKey, senderPubkey)
-                com.radixrelay.android.nostr.GeohashAliasRegistry.put(convKey, senderPubkey)
+                val convKey = registerConversation(senderPubkey)
                 if (geohash.isNotEmpty()) {
                     // Remember which geohash this conversation belongs to so we can subscribe on-demand
                     repo.setConversationGeohash(convKey, geohash)
@@ -99,11 +227,29 @@ class NostrDirectMessageHandler(
 
                 val senderNickname = repo.displayNameForNostrPubkeyUI(senderPubkey)
 
-                processNoisePayload(noisePayload, convKey, senderNickname, messageTimestamp, senderPubkey, identity)
+                processNoisePayload(noisePayload, convKey, senderNickname, messageTimestamp) { type, messageID ->
+                    sendAck(type, messageID, senderPubkey, identity)
+                }
 
             } catch (e: Exception) {
                 Log.e(TAG, "onGiftWrap error: ${e.message}")
             }
+        }
+    }
+
+    private fun sendAck(
+        type: NoisePayloadType,
+        messageID: String,
+        recipientPubkey: String,
+        ourIdentity: NostrIdentity
+    ) {
+        when {
+            lotl.findContact(recipientPubkey) != null ->
+                nostrTransport.sendAckToLotlContact(type, messageID, recipientPubkey)
+            type == NoisePayloadType.DELIVERED ->
+                nostrTransport.sendDeliveryAckGeohash(messageID, recipientPubkey, ourIdentity)
+            else ->
+                nostrTransport.sendReadReceiptGeohash(messageID, recipientPubkey, ourIdentity)
         }
     }
 
@@ -112,8 +258,7 @@ class NostrDirectMessageHandler(
         convKey: String,
         senderNickname: String,
         timestamp: Date,
-        senderPubkey: String,
-        recipientIdentity: NostrIdentity
+        acknowledge: (NoisePayloadType, String) -> Unit
     ) {
         when (payload.type) {
             NoisePayloadType.PRIVATE_MESSAGE -> {
@@ -141,14 +286,12 @@ class NostrDirectMessageHandler(
                 }
 
                 if (!seenStore.hasDelivered(pm.messageID)) {
-                    val nostrTransport = NostrTransport.getInstance(application)
-                    nostrTransport.sendDeliveryAckGeohash(pm.messageID, senderPubkey, recipientIdentity)
+                    acknowledge(NoisePayloadType.DELIVERED, pm.messageID)
                     seenStore.markDelivered(pm.messageID)
                 }
 
                 if (isViewing && !suppressUnread) {
-                    val nostrTransport = NostrTransport.getInstance(application)
-                    nostrTransport.sendReadReceiptGeohash(pm.messageID, senderPubkey, recipientIdentity)
+                    acknowledge(NoisePayloadType.READ_RECEIPT, pm.messageID)
                     seenStore.markRead(pm.messageID)
                 }
             }

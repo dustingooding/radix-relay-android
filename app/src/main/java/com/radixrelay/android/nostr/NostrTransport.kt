@@ -2,6 +2,8 @@ package com.radixrelay.android.nostr
 
 import android.content.Context
 import android.util.Log
+import com.radixrelay.android.favorites.FavoritesPersistenceService
+import com.radixrelay.android.lotl.LotlService
 import com.radixrelay.android.model.ReadReceipt
 import com.radixrelay.android.model.NoisePayloadType
 import kotlinx.coroutines.*
@@ -39,12 +41,16 @@ class NostrTransport(
     
     private val readQueue = ConcurrentLinkedQueue<QueuedRead>()
     private var isSendingReadAcks = false
+    private val lotl by lazy { LotlService.getInstance(context) }
     private val transportScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     
     // MARK: - Transport Interface Methods
     
     val myPeerID: String get() = senderPeerID
     
+    /** Contacts who use lotl are only ever written to over lotl */
+    fun isLotlContact(pubkeyHex: String): Boolean = lotl.findContact(pubkeyHex) != null
+
     fun sendPrivateMessage(
         content: String,
         to: String,
@@ -53,77 +59,69 @@ class NostrTransport(
     ) {
         transportScope.launch {
             try {
-                // Resolve favorite by full noise key or by short peerID fallback
-                var recipientNostrPubkey: String? = null
-                
-                // Resolve by peerID first (new peerID→npub index), then fall back to noise key mapping
-                recipientNostrPubkey = resolveNostrPublicKey(to)
-                
-                if (recipientNostrPubkey == null) {
-                    Log.w(TAG, "No Nostr public key found for peerID: $to")
+                val recipientHex = resolveRecipientHex(to) ?: return@launch
+                if (isLotlContact(recipientHex)) {
+                    sendPrivateMessageToLotlContact(content, recipientHex, messageID)
                     return@launch
                 }
-                
-                val senderIdentity = NostrIdentityBridge.getCurrentNostrIdentity(context)
-                if (senderIdentity == null) {
-                    Log.e(TAG, "No Nostr identity available")
-                    return@launch
-                }
-                
-                Log.d(TAG, "NostrTransport: preparing PM to ${recipientNostrPubkey.take(16)}... for peerID ${to.take(8)}... id=${messageID.take(8)}...")
-                
-                // Convert recipient npub -> hex (x-only)
-                val recipientHex = try {
-                    val (hrp, data) = Bech32.decode(recipientNostrPubkey)
-                    if (hrp != "npub") {
-                        Log.e(TAG, "NostrTransport: recipient key not npub (hrp=$hrp)")
-                        return@launch
-                    }
-                    data.joinToString("") { "%02x".format(it) }
-                } catch (e: Exception) {
-                    Log.e(TAG, "NostrTransport: failed to decode npub -> hex: $e")
-                    return@launch
-                }
-                
+
                 // Strict: lookup the recipient's current BitChat peer ID using favorites mapping
-                val recipientPeerIDForEmbed = try {
-                    com.radixrelay.android.favorites.FavoritesPersistenceService.shared
-                        .findPeerIDForNostrPubkey(recipientNostrPubkey)
-                } catch (_: Exception) { null }
-                if (recipientPeerIDForEmbed.isNullOrBlank()) {
-                    Log.e(TAG, "NostrTransport: no peerID stored for recipient npub; cannot embed PM. npub=${recipientNostrPubkey.take(16)}...")
+                val recipientPeerID = FavoritesPersistenceService.shared.findPeerIDForNostrPubkey(recipientHex)
+                if (recipientPeerID.isNullOrBlank()) {
+                    Log.e(TAG, "No peerID stored for recipient ${recipientHex.take(16)}...; cannot embed PM")
                     return@launch
                 }
                 val embedded = NostrEmbeddedBitChat.encodePMForNostr(
                     content = content,
                     messageID = messageID,
-                    recipientPeerID = recipientPeerIDForEmbed,
+                    recipientPeerID = recipientPeerID,
                     senderPeerID = senderPeerID
-                )
-                
-                
-                if (embedded == null) {
-                    Log.e(TAG, "NostrTransport: failed to embed PM packet")
-                    return@launch
-                }
-                
-                val giftWraps = NostrProtocol.createPrivateMessage(
-                    content = embedded,
-                    recipientPubkey = recipientHex,
-                    senderIdentity = senderIdentity
-                )
-                
-                giftWraps.forEach { event ->
-                    Log.d(TAG, "NostrTransport: sending PM giftWrap id=${event.id.take(16)}...")
-                    NostrRelayManager.getInstance(context).sendEvent(event)
-                }
-                
+                ) ?: return@launch
+                sendOverNip17(embedded, recipientHex)
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to send private message via Nostr: ${e.message}")
             }
         }
     }
-    
+
+    private fun sendPrivateMessageToLotlContact(content: String, recipientHex: String, messageID: String) {
+        // Packets hold at most 255 bytes. Longer messages go as plain text, without receipts.
+        val packet = NostrEmbeddedBitChat.encodePMForNostrNoRecipient(content, messageID, senderPeerID)
+        lotl.send(recipientHex, packet ?: content, text = content, messageID = messageID)
+    }
+
+    fun sendAckToLotlContact(type: NoisePayloadType, messageID: String, recipientHex: String) {
+        val packet = NostrEmbeddedBitChat.encodeAckForNostrNoRecipient(type, messageID, senderPeerID) ?: return
+        lotl.send(recipientHex, packet)
+    }
+
+    /** Sends an ack over the protocol that the recipient uses */
+    private fun sendAck(type: NoisePayloadType, messageID: String, to: String) {
+        val recipientHex = resolveRecipientHex(to) ?: return
+        if (isLotlContact(recipientHex)) {
+            sendAckToLotlContact(type, messageID, recipientHex)
+            return
+        }
+        val ack = NostrEmbeddedBitChat.encodeAckForNostr(
+            type = type,
+            messageID = messageID,
+            recipientPeerID = to,
+            senderPeerID = senderPeerID
+        ) ?: return
+        sendOverNip17(ack, recipientHex)
+    }
+
+    private fun sendOverNip17(content: String, recipientHex: String) {
+        val senderIdentity = NostrIdentityBridge.getCurrentNostrIdentity(context)
+        if (senderIdentity == null) {
+            Log.e(TAG, "No Nostr identity available")
+            return
+        }
+        NostrProtocol.createPrivateMessage(content, recipientHex, senderIdentity).forEach { event ->
+            NostrRelayManager.getInstance(context).sendEvent(event)
+        }
+    }
+
     fun sendReadReceipt(receipt: ReadReceipt, to: String) {
         // Enqueue and process with throttling to avoid relay rate limits
         readQueue.offer(QueuedRead(receipt, to))
@@ -147,69 +145,11 @@ class NostrTransport(
         
         transportScope.launch {
             try {
-                var recipientNostrPubkey: String? = null
-                
-                // Try to resolve from favorites persistence service
-                recipientNostrPubkey = resolveNostrPublicKey(item.peerID)
-                
-                if (recipientNostrPubkey == null) {
-                    Log.w(TAG, "No Nostr public key found for read receipt to: ${item.peerID}")
-                    scheduleNextReadAck()
-                    return@launch
-                }
-                
-                val senderIdentity = NostrIdentityBridge.getCurrentNostrIdentity(context)
-                if (senderIdentity == null) {
-                    Log.e(TAG, "No Nostr identity available for read receipt")
-                    scheduleNextReadAck()
-                    return@launch
-                }
-                
-                Log.d(TAG, "NostrTransport: preparing READ ack for id=${item.receipt.originalMessageID.take(8)}... to ${recipientNostrPubkey.take(16)}...")
-                
-                // Convert recipient npub -> hex
-                val recipientHex = try {
-                    val (hrp, data) = Bech32.decode(recipientNostrPubkey)
-                    if (hrp != "npub") {
-                        scheduleNextReadAck()
-                        return@launch
-                    }
-                    data.joinToString("") { "%02x".format(it) }
-                } catch (e: Exception) {
-                    scheduleNextReadAck()
-                    return@launch
-                }
-                
-                val ack = NostrEmbeddedBitChat.encodeAckForNostr(
-                    type = NoisePayloadType.READ_RECEIPT,
-                    messageID = item.receipt.originalMessageID,
-                    recipientPeerID = item.peerID,
-                    senderPeerID = senderPeerID
-                )
-                
-                if (ack == null) {
-                    Log.e(TAG, "NostrTransport: failed to embed READ ack")
-                    scheduleNextReadAck()
-                    return@launch
-                }
-                
-                val giftWraps = NostrProtocol.createPrivateMessage(
-                    content = ack,
-                    recipientPubkey = recipientHex,
-                    senderIdentity = senderIdentity
-                )
-                
-                giftWraps.forEach { event ->
-                    Log.d(TAG, "NostrTransport: sending READ ack giftWrap id=${event.id.take(16)}...")
-                    NostrRelayManager.getInstance(context).sendEvent(event)
-                }
-                
-                scheduleNextReadAck()
-                
+                sendAck(NoisePayloadType.READ_RECEIPT, item.receipt.originalMessageID, item.peerID)
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to send read receipt via Nostr: ${e.message}")
-                scheduleNextReadAck()
             }
+            scheduleNextReadAck()
         }
     }
     
@@ -224,58 +164,21 @@ class NostrTransport(
     fun sendFavoriteNotification(to: String, isFavorite: Boolean) {
         transportScope.launch {
             try {
-                var recipientNostrPubkey: String? = null
-                
-                // Try to resolve from favorites persistence service
-                recipientNostrPubkey = resolveNostrPublicKey(to)
-                
-                if (recipientNostrPubkey == null) {
-                    Log.w(TAG, "No Nostr public key found for favorite notification to: $to")
-                    return@launch
-                }
-                
-                val senderIdentity = NostrIdentityBridge.getCurrentNostrIdentity(context)
-                if (senderIdentity == null) {
-                    Log.e(TAG, "No Nostr identity available for favorite notification")
-                    return@launch
-                }
-                
-                val content = if (isFavorite) "[FAVORITED]:${senderIdentity.npub}" else "[UNFAVORITED]:${senderIdentity.npub}"
-                
-                Log.d(TAG, "NostrTransport: preparing FAVORITE($isFavorite) to ${recipientNostrPubkey.take(16)}...")
-                
-                // Convert recipient npub -> hex
-                val recipientHex = try {
-                    val (hrp, data) = Bech32.decode(recipientNostrPubkey)
-                    if (hrp != "npub") return@launch
-                    data.joinToString("") { "%02x".format(it) }
-                } catch (e: Exception) {
-                    return@launch
-                }
-                
+                val recipientHex = resolveRecipientHex(to) ?: return@launch
+                val npub = NostrIdentityBridge.getCurrentNostrIdentity(context)?.npub ?: return@launch
+                val content = if (isFavorite) "[FAVORITED]:$npub" else "[UNFAVORITED]:$npub"
                 val embedded = NostrEmbeddedBitChat.encodePMForNostr(
                     content = content,
                     messageID = UUID.randomUUID().toString(),
                     recipientPeerID = to,
                     senderPeerID = senderPeerID
-                )
-                
-                if (embedded == null) {
-                    Log.e(TAG, "NostrTransport: failed to embed favorite notification")
-                    return@launch
+                ) ?: return@launch
+
+                if (isLotlContact(recipientHex)) {
+                    lotl.send(recipientHex, embedded)
+                } else {
+                    sendOverNip17(embedded, recipientHex)
                 }
-                
-                val giftWraps = NostrProtocol.createPrivateMessage(
-                    content = embedded,
-                    recipientPubkey = recipientHex,
-                    senderIdentity = senderIdentity
-                )
-                
-                giftWraps.forEach { event ->
-                    Log.d(TAG, "NostrTransport: sending favorite giftWrap id=${event.id.take(16)}...")
-                    NostrRelayManager.getInstance(context).sendEvent(event)
-                }
-                
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to send favorite notification via Nostr: ${e.message}")
             }
@@ -285,55 +188,7 @@ class NostrTransport(
     fun sendDeliveryAck(messageID: String, to: String) {
         transportScope.launch {
             try {
-                var recipientNostrPubkey: String? = null
-                
-                // Try to resolve from favorites persistence service
-                recipientNostrPubkey = resolveNostrPublicKey(to)
-                
-                if (recipientNostrPubkey == null) {
-                    Log.w(TAG, "No Nostr public key found for delivery ack to: $to")
-                    return@launch
-                }
-                
-                val senderIdentity = NostrIdentityBridge.getCurrentNostrIdentity(context)
-                if (senderIdentity == null) {
-                    Log.e(TAG, "No Nostr identity available for delivery ack")
-                    return@launch
-                }
-                
-                Log.d(TAG, "NostrTransport: preparing DELIVERED ack for id=${messageID.take(8)}... to ${recipientNostrPubkey.take(16)}...")
-                
-                val recipientHex = try {
-                    val (hrp, data) = Bech32.decode(recipientNostrPubkey)
-                    if (hrp != "npub") return@launch
-                    data.joinToString("") { "%02x".format(it) }
-                } catch (e: Exception) {
-                    return@launch
-                }
-                
-                val ack = NostrEmbeddedBitChat.encodeAckForNostr(
-                    type = NoisePayloadType.DELIVERED,
-                    messageID = messageID,
-                    recipientPeerID = to,
-                    senderPeerID = senderPeerID
-                )
-                
-                if (ack == null) {
-                    Log.e(TAG, "NostrTransport: failed to embed DELIVERED ack")
-                    return@launch
-                }
-                
-                val giftWraps = NostrProtocol.createPrivateMessage(
-                    content = ack,
-                    recipientPubkey = recipientHex,
-                    senderIdentity = senderIdentity
-                )
-                
-                giftWraps.forEach { event ->
-                    Log.d(TAG, "NostrTransport: sending DELIVERED ack giftWrap id=${event.id.take(16)}...")
-                    NostrRelayManager.getInstance(context).sendEvent(event)
-                }
-                
+                sendAck(NoisePayloadType.DELIVERED, messageID, to)
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to send delivery ack via Nostr: ${e.message}")
             }
@@ -476,7 +331,20 @@ class NostrTransport(
     }
     
     // MARK: - Helper Methods
-    
+
+    /** Finds the account key of a favorite, or of a lotl contact's `nostr_` conversation */
+    private fun resolveRecipientHex(peerID: String): String? {
+        GeohashAliasRegistry.get(peerID)?.takeIf { isLotlContact(it) }?.let { return it }
+
+        val npub = resolveNostrPublicKey(peerID)
+        if (npub == null) {
+            Log.w(TAG, "No Nostr public key found for peerID: $peerID")
+            return null
+        }
+        val (hrp, data) = Bech32.decode(npub)
+        return if (hrp == "npub") data.toHexString() else null
+    }
+
     /**
      * Resolve Nostr public key for a peer ID
      */

@@ -60,6 +60,10 @@ class MessageRouter private constructor(
         if (com.radixrelay.android.nostr.GeohashAliasRegistry.contains(toPeerID)) {
             Log.d(TAG, "Routing PM via Nostr (geohash) to alias ${toPeerID.take(12)}… id=${messageID.take(8)}…")
             val recipientHex = com.radixrelay.android.nostr.GeohashAliasRegistry.get(toPeerID)
+            if (recipientHex != null && nostr.isLotlContact(recipientHex)) {
+                nostr.sendPrivateMessage(content, toPeerID, recipientNickname, messageID)
+                return
+            }
             if (recipientHex != null) {
                 // Resolve the conversation's source geohash, so we can send from anywhere
                 val sourceGeohash = com.radixrelay.android.nostr.GeohashConversationRegistry.get(toPeerID)
@@ -102,6 +106,10 @@ class MessageRouter private constructor(
         // Only route via Nostr when mesh path isn't available or when this is a geohash alias
         if (com.radixrelay.android.nostr.GeohashAliasRegistry.contains(toPeerID)) {
             val recipientHex = com.radixrelay.android.nostr.GeohashAliasRegistry.get(toPeerID)
+            if (recipientHex != null && nostr.isLotlContact(recipientHex)) {
+                nostr.sendDeliveryAck(messageID, toPeerID)
+                return
+            }
             if (recipientHex != null) {
                 nostr.sendDeliveryAckGeohash(messageID, recipientHex, try { com.radixrelay.android.nostr.NostrIdentityBridge.getCurrentNostrIdentity(context)!! } catch (_: Exception) { return })
                 return

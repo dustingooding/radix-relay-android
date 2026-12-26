@@ -32,6 +32,29 @@ data class NostrFilter(
         }
         
         /**
+         * Create filter for lotl messages. It has no limit, because event timestamps are random and
+         * a limit would drop arbitrary messages.
+         */
+        fun lotlMessagesFor(pubkey: String, sinceMs: Long?): NostrFilter {
+            return NostrFilter(
+                kinds = listOf(NostrKind.GIFT_WRAP),
+                since = sinceMs?.let { (it / 1000).toInt() },
+                tagFilters = mapOf("p" to listOf(pubkey))
+            )
+        }
+
+        /**
+         * Create filter for the current prekey bundles of specific authors
+         */
+        fun preKeyBundlesFrom(authors: List<String>, bundleTag: String): NostrFilter {
+            return NostrFilter(
+                kinds = listOf(NostrKind.APP_DATA),
+                authors = authors,
+                tagFilters = mapOf("d" to listOf(bundleTag))
+            )
+        }
+
+        /**
          * Create filter for geohash-scoped ephemeral events (kind 20000 and 20001)
          */
         fun geohashEphemeral(geohash: String, since: Long? = null, limit: Int = 1000): NostrFilter {

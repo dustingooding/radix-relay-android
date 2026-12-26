@@ -1000,6 +1000,12 @@ class ChatViewModel(
      */
     private fun clearAllCryptographicData() {
         try {
+            com.radixrelay.android.lotl.LotlService.getInstance(getApplication()).wipe()
+        } catch (e: Exception) {
+            Log.e(TAG, "❌ Error wiping the lotl identity: ${e.message}")
+        }
+
+        try {
             // Clear encryption service persistent identity (Ed25519 signing keys)
             meshService.clearAllEncryptionData()
             
