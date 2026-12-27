@@ -186,9 +186,6 @@ class LotlMessenger(
             Log.w(TAG, "Ignored an unusable bundle: ${e.message}")
             return
         }
-        // A bundle's one-time key works once. If someone else used the contact's, or ours was
-        // used, this gives both sides a working session before anyone types a message.
-        send(contact.lotlPubkey, GREETING, GREETING, null)
         flushQueue()
         watchMissingBundles()
     }
@@ -238,7 +235,6 @@ class LotlMessenger(
         flushQueue()
 
         val text = String(message.plaintext, Charsets.UTF_8)
-        if (text == GREETING) return LotlReceipt.Nothing
 
         // A sender whose clock runs ahead must not pin their message to the end of the chat
         val sentAtMs = message.sentAtMs.toLong().coerceIn(0, environment.currentTimeMillis())
@@ -301,7 +297,6 @@ class LotlMessenger(
         private const val TAG = "LotlMessenger"
         private const val CAUGHT_UP_KEY = "lotl_caught_up_at"
         private const val INTRODUCTION_TAG = "radix_account_link_v1"
-        private const val GREETING = "lotl1:hello"
 
         /** Apps that do not know this prefix ignore the message */
         const val INTRODUCTION_PREFIX = "lotl1:"
