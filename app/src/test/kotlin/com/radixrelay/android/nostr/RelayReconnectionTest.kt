@@ -3,6 +3,7 @@ package com.radixrelay.android.nostr
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import okhttp3.Protocol
@@ -16,7 +17,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import java.net.ProtocolException
 import java.net.UnknownHostException
+import kotlin.random.Random
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RelayReconnectionTest {
@@ -30,21 +33,24 @@ class RelayReconnectionTest {
         override fun close(code: Int, reason: String?) = true
         override fun cancel() = Unit
 
-        fun open() = listener.onOpen(
-            this,
-            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(101).message("").build()
-        )
+        fun open() = listener.onOpen(this, response(101))
 
         fun accept(event: NostrEvent) = listener.onMessage(this, """["OK","${event.id}",true,""]""")
         fun timesSent(event: NostrEvent) = sentText.count { event.id in it }
         fun finishClosing() = listener.onClosed(this, 1000, "")
         fun fail(error: Throwable) = listener.onFailure(this, error, null)
+
+        /** The server answers, but does not open a WebSocket */
+        fun refuse() = listener.onFailure(this, ProtocolException("Expected HTTP 101 response"), response(503))
+
+        private fun response(code: Int) =
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("").build()
     }
 
     /** All attempts to reach the first default relay */
     private val sockets = mutableListOf<FakeSocket>()
 
-    private fun TestScope.relayManager() = NostrRelayManager(
+    private fun TestScope.relayManager(randomFraction: Double = 0.0) = NostrRelayManager(
         webSocketFactory = {
             WebSocket.Factory { request, listener ->
                 FakeSocket(request, listener).also {
@@ -52,8 +58,15 @@ class RelayReconnectionTest {
                 }
             }
         },
-        scope = backgroundScope
+        scope = backgroundScope,
+        random = FixedRandom(randomFraction),
+        clockMs = { currentTime }
     )
+
+    private class FixedRandom(private val fraction: Double) : Random() {
+        override fun nextBits(bitCount: Int) = 0
+        override fun nextDouble() = fraction
+    }
 
     private fun TestScope.connectedRelayManager() = relayManager().also {
         it.connect()
@@ -64,6 +77,17 @@ class RelayReconnectionTest {
     private fun TestScope.waitForRetry() {
         advanceTimeBy(LONGEST_RETRY_DELAY_MS)
         runCurrent()
+    }
+
+    /** The time until the next attempt to reach the relay */
+    private fun TestScope.measureRetryDelay(): Long {
+        val attempts = sockets.size
+        val start = currentTime
+        while (sockets.size == attempts) {
+            advanceTimeBy(1)
+            runCurrent()
+        }
+        return currentTime - start
     }
 
     @Test
@@ -88,6 +112,103 @@ class RelayReconnectionTest {
         }
 
         assertEquals(21, sockets.size)
+    }
+
+    @Test
+    fun `retry delay doubles up to five minutes`() = runTest {
+        relayManager().connect()
+        runCurrent()
+
+        val delays = List(10) {
+            sockets.last().refuse()
+            measureRetryDelay()
+        }
+
+        assertEquals(
+            listOf<Long>(1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 64_000, 128_000, 256_000, 300_000),
+            delays
+        )
+    }
+
+    @Test
+    fun `retry delay is randomly up to a quarter longer`() = runTest {
+        relayManager(randomFraction = 0.5).connect()
+        runCurrent()
+
+        sockets.last().refuse()
+
+        assertEquals(1_125, measureRetryDelay())
+    }
+
+    @Test
+    fun `reset does not shorten the delay for a relay that refuses us`() = runTest {
+        val relays = relayManager()
+        relays.connect()
+        runCurrent()
+        repeat(3) {
+            sockets.last().refuse()
+            measureRetryDelay()
+        }
+        sockets.last().refuse()
+        advanceTimeBy(3_000)
+
+        relays.resetAllConnections()
+        assertEquals(5_000, measureRetryDelay())
+
+        sockets.last().refuse()
+        assertEquals(16_000, measureRetryDelay())
+    }
+
+    @Test
+    fun `connecting again does not shorten the delay for a relay that refuses us`() = runTest {
+        val relays = relayManager()
+        relays.connect()
+        runCurrent()
+        sockets.last().refuse()
+
+        relays.connect()
+        runCurrent()
+
+        assertEquals(1, sockets.size)
+        assertEquals(1_000, measureRetryDelay())
+    }
+
+    @Test
+    fun `new network retries at once and restarts the delay for a relay that was out of reach`() = runTest {
+        val relays = relayManager()
+        relays.connect()
+        runCurrent()
+        repeat(5) {
+            sockets.last().fail(UnknownHostException("no network"))
+            measureRetryDelay()
+        }
+        sockets.last().fail(UnknownHostException("no network"))
+
+        relays.onNetworkChanged()
+        runCurrent()
+        assertEquals(7, sockets.size)
+
+        sockets.last().fail(UnknownHostException("not ready yet"))
+        assertEquals(1_000, measureRetryDelay())
+    }
+
+    @Test
+    fun `relay that accepted us again starts with a short delay`() = runTest {
+        val relays = relayManager()
+        relays.connect()
+        runCurrent()
+        repeat(4) {
+            sockets.last().refuse()
+            measureRetryDelay()
+        }
+        sockets.last().open()
+
+        relays.resetAllConnections()
+        runCurrent()
+
+        assertEquals(6, sockets.size)
+        sockets.last().refuse()
+        assertEquals(1_000, measureRetryDelay())
     }
 
     @Test
@@ -203,6 +324,6 @@ class RelayReconnectionTest {
             tags = emptyList(), content = "", sig = "b".repeat(128)
         )
 
-        const val LONGEST_RETRY_DELAY_MS = 300_000L
+        const val LONGEST_RETRY_DELAY_MS = 375_000L
     }
 }
