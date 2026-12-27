@@ -304,7 +304,7 @@
     <string name="media_type_file">文件</string>
 
     <!-- 消息状态 -->
-    <string name="status_sending">○</string>
+    <string name="status_sending">…</string>
     <string name="status_pending">○</string>
     <string name="status_sent">✓</string>
     <string name="status_delivered">✓✓</string>

@@ -387,7 +387,7 @@
   <string name="media_type_file">File</string>
 
   <!-- Message status icons -->
-  <string name="status_sending">○</string>
+  <string name="status_sending">…</string>
   <string name="status_pending">○</string>
   <string name="status_sent">✓</string>
   <string name="status_delivered">✓✓</string>
