@@ -10,6 +10,9 @@ import java.util.concurrent.atomic.AtomicReference
  * Centralized OkHttp provider to ensure all network traffic honors Tor settings.
  */
 object OkHttpProvider {
+    /** A connection fails when a ping is still unanswered at the next one */
+    private const val PING_INTERVAL_SECONDS = 60L
+
     private val httpClientRef = AtomicReference<OkHttpClient?>(null)
     private val wsClientRef = AtomicReference<OkHttpClient?>(null)
 
@@ -35,6 +38,7 @@ object OkHttpProvider {
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.SECONDS)
             .writeTimeout(10, TimeUnit.SECONDS)
+            .pingInterval(PING_INTERVAL_SECONDS, TimeUnit.SECONDS)
             .build()
         wsClientRef.set(client)
         return client
