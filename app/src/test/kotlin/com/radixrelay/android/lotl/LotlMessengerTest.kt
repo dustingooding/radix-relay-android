@@ -82,8 +82,17 @@ class LotlMessengerTest {
         assertTrue(bob.isIntroducedBy(alice))
         alice.messenger.onBundle(bob.bundle())
         bob.messenger.onBundle(alice.bundle())
-        alice.receiveFrom(bob)
-        bob.receiveFrom(alice)
+    }
+
+    @Test
+    fun `session opens without sending anything`() {
+        val alice = device("alice", 'a')
+        val bob = device("bob", 'b')
+
+        befriend(alice, bob)
+
+        assertTrue(alice.messages().isEmpty())
+        assertFalse(alice.messenger.findContact(bob.accountPubkey)!!.hasWritten)
     }
 
     @Test
@@ -102,20 +111,6 @@ class LotlMessengerTest {
     }
 
     @Test
-    fun `greeting proves that a contact uses lotl without showing a message`() {
-        val alice = device("alice", 'a')
-        val bob = device("bob", 'b')
-        assertTrue(alice.isIntroducedBy(bob))
-        assertTrue(bob.isIntroducedBy(alice))
-        assertFalse(bob.messenger.findContact(alice.accountPubkey)!!.hasWritten)
-
-        alice.messenger.onBundle(bob.bundle())
-
-        assertTrue(bob.receiveFrom(alice).isEmpty())
-        assertTrue(bob.messenger.findContact(alice.accountPubkey)!!.hasWritten)
-    }
-
-    @Test
     fun `message waits for the contact's bundle`() {
         val alice = device("alice", 'a')
         val bob = device("bob", 'b')
@@ -129,27 +124,6 @@ class LotlMessengerTest {
         alice.messenger.onBundle(bob.bundle())
         assertEquals("packet:hello", bob.receiveFrom(alice).single().text)
         assertTrue(alice.watchedAuthors.isEmpty())
-    }
-
-    @Test
-    fun `contacts who used the same one-time key recover through greetings`() {
-        val alice = device("alice", 'a')
-        val bob = device("bob", 'b')
-        val carol = device("carol", 'c')
-        val sharedBundle = alice.bundle()
-        listOf(bob, carol).forEach {
-            assertTrue(alice.isIntroducedBy(it))
-            assertTrue(it.isIntroducedBy(alice))
-            it.messenger.onBundle(sharedBundle)
-            alice.receiveFrom(it)
-        }
-        assertFalse(alice.messenger.findContact(carol.accountPubkey)!!.hasWritten)
-
-        alice.messenger.onBundle(carol.bundle())
-        carol.receiveFrom(alice)
-        carol.send(alice, "hello")
-
-        assertEquals("packet:hello", alice.receiveFrom(carol).single().text)
     }
 
     @Test
@@ -188,7 +162,8 @@ class LotlMessengerTest {
         desktop.messenger.onBundle(alice.bundle())
         val lotlPubkey = desktop.messenger.publicKey!!
 
-        assertTrue(alice.receiveFrom(desktop).isEmpty())
+        desktop.send(alice, "hi")
+        assertEquals("packet:hi", alice.receiveFrom(desktop).single().text)
         val contact = alice.messenger.findContact(lotlPubkey)!!
         assertEquals(lotlPubkey, contact.conversationPubkey)
 
@@ -203,6 +178,7 @@ class LotlMessengerTest {
         val bob = device("bob", 'b')
         assertTrue(bob.isIntroducedBy(alice))
         bob.messenger.onBundle(alice.bundle())
+        bob.send(alice, "hi")
         alice.receiveFrom(bob)
 
         assertTrue(alice.isIntroducedBy(bob))
@@ -321,6 +297,7 @@ class LotlMessengerTest {
         val before = bob.staleBundles
         alice.messenger.onBundle(bob.bundle())
 
+        alice.send(bob, "hello")
         bob.receiveFrom(alice)
 
         assertEquals(before + 1, bob.staleBundles)
