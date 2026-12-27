@@ -111,6 +111,16 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
     suspend fun addContact(fingerprint: String, nickname: String): LotlContact? =
         withContext(dispatcher) { messenger.addContact(fingerprint, nickname) }
 
+    /** See [LotlMessenger.acceptOfferedKey] */
+    fun acceptOfferedKey(contact: LotlContact) {
+        scope.launch {
+            if (!messenger.acceptOfferedKey(contact)) return@launch
+            // Whoever has a new key may no longer know ours
+            synchronized(introducedTo) { introducedTo.remove(contact.accountPubkey) }
+            introduceToFavorites()
+        }
+    }
+
     /** See [LotlMessenger.send] */
     fun send(pubkey: String, packet: String, text: String? = null, messageID: String? = null) {
         scope.launch { messenger.send(pubkey, packet, text, messageID) }
@@ -120,7 +130,7 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
     fun receive(event: NostrEvent): LotlReceipt = messenger.receive(event)
 
     /** Call on [dispatcher] */
-    fun acceptIntroduction(text: String, senderAccountPubkey: String): Boolean =
+    fun acceptIntroduction(text: String, senderAccountPubkey: String): IntroductionResult =
         messenger.acceptIntroduction(text, senderAccountPubkey)
 
     // MARK: - LotlEnvironment

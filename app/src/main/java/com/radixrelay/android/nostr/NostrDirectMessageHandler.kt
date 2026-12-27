@@ -3,6 +3,7 @@ package com.radixrelay.android.nostr
 import android.app.Application
 import android.util.Log
 import com.radixrelay.android.favorites.FavoritesPersistenceService
+import com.radixrelay.android.lotl.IntroductionResult
 import com.radixrelay.android.lotl.LotlMessenger
 import com.radixrelay.android.lotl.LotlReceipt
 import com.radixrelay.android.lotl.LotlService
@@ -129,8 +130,14 @@ class NostrDirectMessageHandler(
             Log.w(TAG, "Ignored a lotl introduction from an unproven or unknown sender")
             return
         }
-        withContext(lotl.dispatcher) {
+        val result = withContext(lotl.dispatcher) {
             lotl.acceptIntroduction(message.content, message.senderPubkey)
+        }
+        if (result == IntroductionResult.KEY_CHANGED) {
+            showNotice(
+                message.senderPubkey,
+                "this contact's security key changed. your messages wait until you accept the new key."
+            )
         }
     }
 

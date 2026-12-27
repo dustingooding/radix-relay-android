@@ -23,6 +23,13 @@ class OutgoingQueue(private val secrets: SecretStore) {
         if (messages.removeAll(waiting.filter(send).toSet())) save()
     }
 
+    /** Readdresses messages to a contact who has a new key */
+    @Synchronized
+    fun readdress(oldPubkey: String, newPubkey: String) {
+        messages.replaceAll { if (it.lotlPubkey == oldPubkey) it.copy(lotlPubkey = newPubkey) else it }
+        save()
+    }
+
     @Synchronized
     fun clear() {
         messages.clear()

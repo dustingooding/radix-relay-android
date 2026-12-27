@@ -149,23 +149,34 @@ class LotlMessenger(
     }
 
     /**
-     * Links a contact to the lotl key that they introduced.
+     * Links a contact to the lotl key that they introduced. If they had another one, messages to
+     * them wait until [acceptOfferedKey].
      *
      * The lotl key signed the account key, so a contact cannot claim someone else's lotl key. The
      * caller must have verified that [senderAccountPubkey] really sent the introduction.
      */
     @Synchronized
-    fun acceptIntroduction(text: String, senderAccountPubkey: String): Boolean {
+    fun acceptIntroduction(text: String, senderAccountPubkey: String): IntroductionResult {
         val statement = NostrEvent.fromJsonString(text.removePrefix(INTRODUCTION_PREFIX))
         val isProven = statement != null &&
             statement.kind == NostrKind.APP_DATA &&
             listOf("d", INTRODUCTION_TAG) in statement.tags &&
             statement.content == senderAccountPubkey &&
             statement.isValidSignature()
-        if (!isProven || !contacts.link(senderAccountPubkey, statement!!.pubkey)) {
-            Log.w(TAG, "Rejected a lotl introduction")
-            return false
+        if (!isProven) {
+            Log.w(TAG, "Rejected a lotl introduction that proves nothing")
+            return IntroductionResult.REJECTED
         }
+        val result = contacts.link(senderAccountPubkey, statement!!.pubkey, statement.createdAt)
+        if (result == IntroductionResult.LINKED) openMissingSessions()
+        return result
+    }
+
+    /** Call after the user agreed to trust the contact's new key */
+    @Synchronized
+    fun acceptOfferedKey(contact: LotlContact): Boolean {
+        val accepted = contacts.acceptOfferedKey(contact) ?: return false
+        queue.readdress(contact.lotlPubkey, accepted.lotlPubkey)
         openMissingSessions()
         return true
     }
@@ -328,7 +339,7 @@ class LotlMessenger(
         val lotl = lotl ?: return false
         val contact = contacts.find(message.lotlPubkey) ?: return false
         val fingerprint = contact.fingerprint
-        if (!contact.hasSession || fingerprint == null) return false
+        if (!contact.canReceive || fingerprint == null) return false
         try {
             val event = lotl.wrapForNostr(
                 fingerprint,

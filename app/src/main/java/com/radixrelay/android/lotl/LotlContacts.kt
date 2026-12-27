@@ -6,6 +6,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+/** A different lotl key that a contact introduced, which the user has not accepted yet */
+data class OfferedKey(val lotlPubkey: String, val introducedAt: Int)
+
 data class LotlContact(
     /** Key the contact uses for NIP-17, or null if they never introduced themselves over it */
     val accountPubkey: String?,
@@ -15,7 +18,10 @@ data class LotlContact(
     val nickname: String? = null,
     val hasSession: Boolean = false,
     /** Whether a lotl message from the contact has reached us */
-    val hasWritten: Boolean = false
+    val hasWritten: Boolean = false,
+    /** When the contact signed the introduction of [lotlPubkey], in seconds since the Unix epoch */
+    val introducedAt: Int = 0,
+    val offeredKey: OfferedKey? = null
 ) {
     val conversationPubkey: String get() = accountPubkey ?: lotlPubkey
 
@@ -26,7 +32,11 @@ data class LotlContact(
 
     /** Only this app sends introductions, and only this app reads `bitchat1:` packets */
     val understandsPackets: Boolean get() = accountPubkey != null
+
+    val canReceive: Boolean get() = hasSession && offeredKey == null
 }
+
+enum class IntroductionResult { LINKED, KEY_CHANGED, NOTHING_NEW, REJECTED }
 
 /**
  * Remembers which contacts use lotl.
@@ -57,16 +67,58 @@ class LotlContacts(private val secrets: SecretStore) {
         find(lotlPubkey)?.let { store(it.copy(nickname = nickname)) }
     }
 
-    /** Returns false if either key already belongs to a different contact */
+    /**
+     * Links a contact's account to the lotl key that they introduced.
+     *
+     * A different key than before is only offered to the user. Relays deliver old introductions
+     * again, so one that is not newer than the last is rejected.
+     */
     @Synchronized
-    fun link(accountPubkey: String, lotlPubkey: String): Boolean {
-        val byAccount = contacts.value.firstOrNull { it.accountPubkey == accountPubkey }
-        if (byAccount != null) return byAccount.lotlPubkey == lotlPubkey
+    fun link(accountPubkey: String, lotlPubkey: String, introducedAt: Int): IntroductionResult {
+        val owner = contacts.value.firstOrNull { it.lotlPubkey == lotlPubkey }
+        if (owner?.accountPubkey == accountPubkey) {
+            if (introducedAt > owner.introducedAt) store(owner.copy(introducedAt = introducedAt))
+            return IntroductionResult.NOTHING_NEW
+        }
+        if (owner?.accountPubkey != null) return IntroductionResult.REJECTED
 
-        val contact = findOrCreate(lotlPubkey)
-        if (contact.accountPubkey != null) return false
-        store(contact.copy(accountPubkey = accountPubkey))
-        return true
+        val contact = contacts.value.firstOrNull { it.accountPubkey == accountPubkey }
+        if (contact == null) {
+            val linked = findOrCreate(lotlPubkey)
+            store(linked.copy(accountPubkey = accountPubkey, introducedAt = introducedAt))
+            return IntroductionResult.LINKED
+        }
+
+        val offered = contact.offeredKey
+        if (introducedAt > (offered?.introducedAt ?: contact.introducedAt)) {
+            store(contact.copy(offeredKey = OfferedKey(lotlPubkey, introducedAt)))
+            if (offered?.lotlPubkey != lotlPubkey) return IntroductionResult.KEY_CHANGED
+        }
+        return if (offered?.lotlPubkey == lotlPubkey) IntroductionResult.NOTHING_NEW else IntroductionResult.REJECTED
+    }
+
+    /**
+     * Replaces the contact's key with the one they offered.
+     *
+     * @param contact as the user saw it, in case another key was offered since
+     * @return the updated contact, or null if nothing was replaced
+     */
+    @Synchronized
+    fun acceptOfferedKey(contact: LotlContact): LotlContact? {
+        val current = find(contact.lotlPubkey) ?: return null
+        val offered = current.offeredKey ?: return null
+        if (offered.lotlPubkey != contact.offeredKey?.lotlPubkey) return null
+        val newKey = findOrCreate(offered.lotlPubkey)
+        val accepted = newKey.copy(
+            accountPubkey = current.accountPubkey,
+            nickname = current.nickname ?: newKey.nickname,
+            introducedAt = offered.introducedAt
+        )
+        val others = contacts.value.filter {
+            it.lotlPubkey != current.lotlPubkey && it.lotlPubkey != accepted.lotlPubkey
+        }
+        save(others + accepted)
+        return accepted
     }
 
     @Synchronized

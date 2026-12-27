@@ -64,7 +64,7 @@ class LotlMessengerTest {
 
         fun takeMessages() = messages().also { published -= it.toSet() }
 
-        fun meet(peer: Device): Boolean = messenger.acceptIntroduction(
+        fun meet(peer: Device): IntroductionResult = messenger.acceptIntroduction(
             peer.messenger.createIntroduction(peer.accountPubkey)!!, peer.accountPubkey
         )
 
@@ -81,9 +81,15 @@ class LotlMessengerTest {
     private fun device(name: String, account: Char) =
         Device(name, account.toString().repeat(64)).also { it.messenger.start() }
 
+    /** The same account on a new installation. Introductions carry whole seconds, so wait for the next. */
+    private fun reinstall(device: Device): Device {
+        Thread.sleep(1_100)
+        return Device("${device.name}-reinstalled", device.accountPubkey).also { it.messenger.start() }
+    }
+
     private fun befriend(alice: Device, bob: Device) {
-        assertTrue(alice.meet(bob))
-        assertTrue(bob.meet(alice))
+        assertEquals(IntroductionResult.LINKED, alice.meet(bob))
+        assertEquals(IntroductionResult.LINKED, bob.meet(alice))
         alice.messenger.onBundle(bob.bundle())
         bob.messenger.onBundle(alice.bundle())
     }
@@ -119,7 +125,7 @@ class LotlMessengerTest {
     fun `message waits for the contact's bundle`() {
         val alice = device("alice", 'a')
         val bob = device("bob", 'b')
-        assertTrue(alice.meet(bob))
+        assertEquals(IntroductionResult.LINKED, alice.meet(bob))
         assertEquals(listOf(bob.messenger.publicKey), alice.watchedAuthors)
 
         alice.send(bob, "hello")
@@ -139,7 +145,7 @@ class LotlMessengerTest {
         alice.messenger.onBundle(bob.bundle())
         assertNull(alice.messenger.findContact(bob.accountPubkey))
 
-        assertTrue(alice.meet(bob))
+        assertEquals(IntroductionResult.LINKED, alice.meet(bob))
         alice.send(bob, "hello")
 
         assertEquals("packet:hello", bob.receiveFrom(alice).single().text)
@@ -149,7 +155,7 @@ class LotlMessengerTest {
     fun `waiting message survives a restart and is sent once`() {
         val alice = device("alice", 'a')
         val bob = device("bob", 'b')
-        assertTrue(alice.meet(bob))
+        assertEquals(IntroductionResult.LINKED, alice.meet(bob))
         alice.send(bob, "hello")
 
         alice.launch().run {
@@ -170,7 +176,10 @@ class LotlMessengerTest {
         val introduction = bob.messenger.createIntroduction(bob.accountPubkey)!!
 
         listOf(introduction, "lotl1:nonsense").forEach {
-            assertFalse(alice.messenger.acceptIntroduction(it, mallory.accountPubkey))
+            assertEquals(
+                IntroductionResult.REJECTED,
+                alice.messenger.acceptIntroduction(it, mallory.accountPubkey)
+            )
         }
         assertNull(alice.messenger.findContact(mallory.accountPubkey))
     }
@@ -179,16 +188,87 @@ class LotlMessengerTest {
     fun `later introduction keeps the session of a plain contact`() {
         val alice = device("alice", 'a')
         val bob = device("bob", 'b')
-        assertTrue(bob.meet(alice))
+        assertEquals(IntroductionResult.LINKED, bob.meet(alice))
         bob.messenger.onBundle(alice.bundle())
         bob.send(alice, "hi")
         assertNull(alice.receiveFrom(bob).single().contact.accountPubkey)
 
-        assertTrue(alice.meet(bob))
+        assertEquals(IntroductionResult.LINKED, alice.meet(bob))
         alice.send(bob, "hello")
 
         assertEquals("packet:hello", bob.receiveFrom(alice).single().text)
         assertTrue(alice.contact(bob).hasWritten)
+    }
+
+    @Test
+    fun `new key waits for approval while the old one stays`() {
+        val alice = device("alice", 'a')
+        val bob = device("bob", 'b')
+        befriend(alice, bob)
+        val reinstalled = reinstall(bob)
+
+        assertEquals(IntroductionResult.KEY_CHANGED, alice.meet(reinstalled))
+        assertEquals(IntroductionResult.NOTHING_NEW, alice.meet(reinstalled))
+        alice.messenger.onBundle(reinstalled.bundle())
+        alice.send(bob, "held")
+
+        assertTrue(alice.messages().isEmpty())
+        assertEquals(bob.messenger.publicKey, alice.contact(bob).lotlPubkey)
+        bob.send(alice, "still me")
+        assertEquals("packet:still me", alice.receiveFrom(bob).single().text)
+    }
+
+    @Test
+    fun `accepted key receives the held messages`() {
+        val alice = device("alice", 'a')
+        val bob = device("bob", 'b')
+        befriend(alice, bob)
+        val reinstalled = reinstall(bob)
+        assertEquals(IntroductionResult.KEY_CHANGED, alice.meet(reinstalled))
+        alice.send(bob, "held")
+
+        val relaunched = alice.launch().also { it.start() }
+        assertTrue(relaunched.acceptOfferedKey(relaunched.findContact(bob.accountPubkey)!!))
+        relaunched.onBundle(reinstalled.bundle())
+
+        assertEquals("packet:held", reinstalled.receiveFrom(alice).single().text)
+        val contact = relaunched.findContact(bob.accountPubkey)!!
+        assertEquals(reinstalled.messenger.publicKey, contact.lotlPubkey)
+        assertNull(contact.offeredKey)
+        assertNull(relaunched.findContact(bob.messenger.publicKey!!))
+    }
+
+    @Test
+    fun `approval covers only the key that the user saw`() {
+        val alice = device("alice", 'a')
+        val bob = device("bob", 'b')
+        assertEquals(IntroductionResult.LINKED, alice.meet(bob))
+        val second = reinstall(bob)
+        alice.meet(second)
+        val seenByUser = alice.contact(bob)
+        val third = reinstall(second)
+        assertEquals(IntroductionResult.KEY_CHANGED, alice.meet(third))
+
+        assertFalse(alice.messenger.acceptOfferedKey(seenByUser))
+
+        assertEquals(bob.messenger.publicKey, alice.contact(bob).lotlPubkey)
+        assertEquals(third.messenger.publicKey, alice.contact(bob).offeredKey!!.lotlPubkey)
+    }
+
+    @Test
+    fun `old introduction cannot bring back a replaced key`() {
+        val alice = device("alice", 'a')
+        val bob = device("bob", 'b')
+        val oldIntroduction = bob.messenger.createIntroduction(bob.accountPubkey)!!
+        alice.messenger.acceptIntroduction(oldIntroduction, bob.accountPubkey)
+        assertEquals(IntroductionResult.KEY_CHANGED, alice.meet(reinstall(bob)))
+        assertTrue(alice.messenger.acceptOfferedKey(alice.contact(bob)))
+
+        assertEquals(
+            IntroductionResult.REJECTED,
+            alice.messenger.acceptIntroduction(oldIntroduction, bob.accountPubkey)
+        )
+        assertNull(alice.contact(bob).offeredKey)
     }
 
     @Test
@@ -211,7 +291,7 @@ class LotlMessengerTest {
         alice.messenger.wipe()
         folder.root.resolve("alice.db").writeText("not a database")
         alice.secrets.put("lotl_database_key", "07".repeat(32))
-        LotlContacts(alice.secrets).link(bob.accountPubkey, bob.messenger.publicKey!!)
+        LotlContacts(alice.secrets).link(bob.accountPubkey, bob.messenger.publicKey!!, 1)
 
         val relaunched = alice.launch()
         relaunched.send(bob.accountPubkey, "packet", "text", "early")
@@ -279,7 +359,7 @@ class LotlMessengerTest {
     fun `bundle from a release that cannot read our messages is ignored`() {
         val alice = device("alice", 'a')
         val bob = device("bob", 'b')
-        assertTrue(alice.meet(bob))
+        assertEquals(IntroductionResult.LINKED, alice.meet(bob))
         alice.send(bob, "hello")
 
         listOf("0.5.0", "0.5.99", "nonsense", "", null).forEach {
@@ -296,7 +376,7 @@ class LotlMessengerTest {
     fun `used one-time key makes the bundle stale`() {
         val alice = device("alice", 'a')
         val bob = device("bob", 'b')
-        assertTrue(alice.meet(bob))
+        assertEquals(IntroductionResult.LINKED, alice.meet(bob))
         val before = bob.staleBundles
         alice.messenger.onBundle(bob.bundle())
 
@@ -337,7 +417,7 @@ class LotlMessengerTest {
         val bob = device("bob", 'b')
         befriend(alice, bob)
         alice.messenger.recordCaughtUp()
-        assertTrue(alice.meet(device("carol", 'c')))
+        assertEquals(IntroductionResult.LINKED, alice.meet(device("carol", 'c')))
         alice.messenger.send("c".repeat(64), "packet:waiting", null, null)
         assertTrue("lotl_outgoing_queue" in alice.secrets.values)
         val oldPublicKey = alice.messenger.publicKey

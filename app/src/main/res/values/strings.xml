@@ -460,4 +460,6 @@
   <string name="lotl_compare_fingerprints">Compare the whole fingerprint with your contact before you chat.</string>
   <string name="lotl_searching">Searching relays…</string>
   <string name="lotl_start_chat">Start chat</string>
+  <string name="lotl_key_changed">This contact\'s security key changed. They may have reinstalled the app, or someone may be impersonating them. Ask them another way. Your messages wait until you accept the new key.</string>
+  <string name="lotl_accept_key">Accept new key</string>
 </resources>
