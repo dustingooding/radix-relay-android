@@ -9,7 +9,20 @@ object RadixProtocol {
     const val BUNDLE_TAG = "radix_prekey_bundle_v1"
 
     /** Desktop release whose protocol we speak, which differs from this app's own version */
-    const val VERSION = "0.5.0"
+    const val VERSION = "0.6.0"
+
+    /** Older releases cannot read gift-wrapped messages */
+    private val MINIMUM_BUNDLE_VERSION = listOf(0, 6, 0)
+
+    fun isCompatible(version: String): Boolean {
+        val match = VERSION_PATTERN.matchEntire(version) ?: return false
+        val parts = match.groupValues.drop(1).map { it.toIntOrNull() ?: return false }
+        val difference = parts.zip(MINIMUM_BUNDLE_VERSION) { part, minimum -> part.compareTo(minimum) }
+            .firstOrNull { it != 0 } ?: 0
+        return difference >= 0
+    }
+
+    private val VERSION_PATTERN = Regex("""(\d+)\.(\d+)\.(\d+)""")
 
     val NOSTR_CONFIG = NostrConfig(
         derivationContext = "radix_relay_nostr_derivation",

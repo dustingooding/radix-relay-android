@@ -168,6 +168,12 @@ class LotlMessenger(
         val isWanted = contact.lotlPubkey == event.pubkey && contact.fingerprint == null
         if (!isWanted || event.content.isEmpty() || !event.isValidSignature()) return
 
+        val version = event.tags.firstOrNull { it.size > 1 && it[0] == "radix_version" }?.get(1)
+        if (version == null || !RadixProtocol.isCompatible(version)) {
+            Log.w(TAG, "Ignored a bundle from an incompatible release: $version")
+            return
+        }
+
         try {
             val bundle = Base64.getDecoder().decode(event.content)
             val fingerprint = lotl.processNostrBundle(bundle, null, RadixProtocol.NOSTR_CONFIG)
