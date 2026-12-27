@@ -52,11 +52,9 @@ class LotlMessenger(
     private val secrets: SecretStore,
     private val environment: LotlEnvironment
 ) {
-    private class QueuedMessage(val lotlPubkey: String, val payload: String, val messageID: String?)
-
     private var lotl: Lotl? = null
     private var isUnavailable = false
-    private val queue = mutableListOf<QueuedMessage>()
+    private val queue = OutgoingQueue(secrets)
 
     /** Our Nostr key for lotl, or null while the messenger is not started */
     @get:Synchronized
@@ -75,13 +73,12 @@ class LotlMessenger(
             isUnavailable = false
         } catch (e: Exception) {
             isUnavailable = true
-            queue.toList().forEach { fail(it, "encryption is unavailable") }
-            queue.clear()
+            queue.drain { fail(it, "encryption is unavailable"); true }
             throw e
         }
         maintainKeys()
         publishBundle()
-        flushQueue()
+        queue.drain(::trySend)
     }
 
     /** Closes and deletes the database, its key, and everything we know about lotl contacts */
@@ -186,14 +183,15 @@ class LotlMessenger(
             Log.w(TAG, "Ignored an unusable bundle: ${e.message}")
             return
         }
-        flushQueue()
+        queue.drain(::trySend)
         watchMissingBundles()
     }
 
     // MARK: - Messages
 
     /**
-     * Sends a message now, or as soon as there is a session with the contact.
+     * Sends a message now, or as soon as there is a session with the contact. Waiting messages
+     * survive a restart.
      *
      * @param packet `bitchat1:` packet, for contacts who understand them
      * @param text plain text for other contacts, or null if they should not receive anything
@@ -232,7 +230,7 @@ class LotlMessenger(
 
         val lotlPubkey = checkNotNull(lotl.getPeerNostrPubkey(message.fingerprint))
         val contact = contacts.recordMessage(lotlPubkey, message.fingerprint)
-        flushQueue()
+        queue.drain(::trySend)
 
         val text = String(message.plaintext, Charsets.UTF_8)
 
@@ -257,12 +255,6 @@ class LotlMessenger(
     }
 
     // MARK: - Helpers
-
-    private fun flushQueue() {
-        val waiting = queue.toList()
-        queue.clear()
-        waiting.filterNotTo(queue) { trySend(it) }
-    }
 
     /** Returns false if the message must wait. Never falls back to another protocol. */
     private fun trySend(message: QueuedMessage): Boolean {

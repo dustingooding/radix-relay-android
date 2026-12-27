@@ -127,6 +127,23 @@ class LotlMessengerTest {
     }
 
     @Test
+    fun `waiting message survives a restart and is sent once`() {
+        val alice = device("alice", 'a')
+        val bob = device("bob", 'b')
+        assertTrue(alice.isIntroducedBy(bob))
+        alice.send(bob, "hello")
+
+        alice.launch().run {
+            start()
+            onBundle(bob.bundle())
+        }
+        assertEquals("packet:hello", bob.receiveFrom(alice).single().text)
+
+        alice.launch().start()
+        assertTrue(bob.receiveFrom(alice).isEmpty())
+    }
+
+    @Test
     fun `introduction is only valid from the account it names`() {
         val alice = device("alice", 'a')
         val bob = device("bob", 'b')
@@ -334,6 +351,9 @@ class LotlMessengerTest {
         val bob = device("bob", 'b')
         befriend(alice, bob)
         alice.messenger.recordCaughtUp()
+        assertTrue(alice.isIntroducedBy(device("carol", 'c')))
+        alice.messenger.send("c".repeat(64), "packet:waiting", null, null)
+        assertTrue("lotl_outgoing_queue" in alice.secrets.values)
         val oldPublicKey = alice.messenger.publicKey
 
         alice.messenger.wipe()
