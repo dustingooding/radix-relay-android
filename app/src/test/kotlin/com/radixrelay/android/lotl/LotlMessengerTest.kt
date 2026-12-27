@@ -512,4 +512,25 @@ class LotlMessengerTest {
         alice.messenger.start()
         assertNotEquals(oldPublicKey, alice.messenger.publicKey)
     }
+
+    @Test
+    fun `wipe withdraws the published bundle`() {
+        val alice = device("alice", 'a')
+        val bob = device("bob", 'b')
+        bob.messenger.onBundle(alice.bundle())
+        assertEquals(listOf(alice.messenger.fingerprint), bob.messenger.discoveredFingerprints.value)
+        Thread.sleep(1_100)
+
+        val withdrawal = alice.messenger.wipe()!!
+        bob.messenger.onBundle(withdrawal)
+
+        assertTrue(bob.messenger.discoveredFingerprints.value.isEmpty())
+        assertFalse(withdrawal in alice.published)
+        assertTrue(alice.secrets.values.isEmpty())
+    }
+
+    @Test
+    fun `wipe without an open database withdraws nothing`() {
+        assertNull(Device("alice", "a".repeat(64)).messenger.wipe())
+    }
 }

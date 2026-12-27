@@ -105,9 +105,15 @@ class LotlMessenger(
         sendWaiting()
     }
 
-    /** Closes and deletes the database, its key, and everything we know about lotl contacts */
+    /**
+     * Closes and deletes the database, its key, and everything we know about lotl contacts.
+     *
+     * @return an announcement that withdraws our bundle, so that nobody writes to the lost identity,
+     * or null if there is none
+     */
     @Synchronized
-    fun wipe() {
+    fun wipe(): NostrEvent? {
+        val withdrawal = lotl?.let(::signWithdrawal)
         queue.clear()
         publishedSinceStart.clear()
         directory.clear()
@@ -118,6 +124,7 @@ class LotlMessenger(
         contacts.clear()
         secrets.remove(CAUGHT_UP_KEY)
         database.delete()
+        return withdrawal
     }
 
     // MARK: - Our keys
@@ -127,6 +134,18 @@ class LotlMessenger(
     fun publishBundle() {
         val lotl = lotl ?: return
         val bundle = lotl.generateNostrBundle(RadixProtocol.NOSTR_CONFIG).payload
+        environment.publish(signAnnouncement(lotl, Base64.getEncoder().encodeToString(bundle)))
+    }
+
+    /** An empty bundle replaces the one that relays hold. Failing to sign it must not stop a wipe. */
+    private fun signWithdrawal(lotl: Lotl): NostrEvent? = try {
+        signAnnouncement(lotl, "")
+    } catch (e: Exception) {
+        Log.w(TAG, "Could not withdraw our bundle: ${e.message}")
+        null
+    }
+
+    private fun signAnnouncement(lotl: Lotl, content: String): NostrEvent {
         val timestamp = environment.currentTimeMillis() / 1000
         val tags = listOf(
             listOf("d", RadixProtocol.BUNDLE_TAG),
@@ -134,7 +153,7 @@ class LotlMessenger(
             listOf("radix_version", RadixProtocol.VERSION),
             listOf("bundle_timestamp", timestamp.toString())
         )
-        environment.publish(sign(lotl, tags, Base64.getEncoder().encodeToString(bundle)))
+        return sign(lotl, tags, content)
     }
 
     @Synchronized

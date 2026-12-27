@@ -308,6 +308,13 @@ class NostrRelayManager internal constructor(
         updateConnectionStatus()
     }
     
+    /** Sends an event over the connections that are open now, and forgets it */
+    fun sendOnceIfConnected(event: NostrEvent, relayUrls: List<String>) {
+        relaysList.filter { it.isConnected && it.url in relayUrls }.forEach { relay ->
+            connections[relay.url]?.let { sendToRelay(event, it, relay.url) }
+        }
+    }
+
     fun isConnectedToAny(relayUrls: List<String>): Boolean =
         relaysList.any { it.isConnected && it.url in relayUrls }
 
