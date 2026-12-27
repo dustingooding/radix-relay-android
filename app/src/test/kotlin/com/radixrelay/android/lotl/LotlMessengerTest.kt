@@ -32,14 +32,25 @@ class LotlMessengerTest {
         var watchedAuthors = emptyList<String>()
         var staleBundles = 0
         var clock: Long? = null
-        val messenger = launch()
+        var isOnline = true
+        var relayAnswers = true
+        lateinit var messenger: LotlMessenger
+
+        init {
+            launch()
+        }
 
         fun launch(): LotlMessenger {
             val file = folder.root.resolve("$name.db")
-            return LotlMessenger(LotlDatabase(file, secrets), LotlContacts(secrets), secrets, this)
+            messenger = LotlMessenger(LotlDatabase(file, secrets), LotlContacts(secrets), secrets, this)
+            return messenger
         }
 
-        override fun publish(event: NostrEvent) { published += event }
+        override fun isConnected() = isOnline
+        override fun publish(event: NostrEvent) {
+            published += event
+            if (relayAnswers) messenger.onAccepted(event.id)
+        }
         override fun watchBundles(authors: List<String>) { watchedAuthors = authors }
         override fun onBundleStale() { staleBundles++ }
         override fun onSent(messageID: String) { sent += messageID }
@@ -166,6 +177,73 @@ class LotlMessengerTest {
 
         alice.launch().start()
         assertTrue(bob.receiveFrom(alice).isEmpty())
+    }
+
+    @Test
+    fun `message written offline is sent after a restart`() {
+        val alice = device("alice", 'a')
+        val bob = device("bob", 'b')
+        befriend(alice, bob)
+        alice.isOnline = false
+
+        alice.send(bob, "hello")
+        assertTrue(alice.messages().isEmpty())
+        assertTrue(alice.sent.isEmpty())
+
+        alice.launch().start()
+        alice.isOnline = true
+        alice.messenger.onConnected()
+        assertEquals("packet:hello", bob.receiveFrom(alice).single().text)
+        assertEquals(listOf("hello"), alice.sent)
+    }
+
+    @Test
+    fun `message is sent again after a restart until a relay accepts it`() {
+        val alice = device("alice", 'a')
+        val bob = device("bob", 'b')
+        befriend(alice, bob)
+        alice.relayAnswers = false
+
+        alice.send(bob, "hello")
+        val lost = alice.takeMessages().single()
+        assertTrue(alice.sent.isEmpty())
+
+        alice.relayAnswers = true
+        alice.launch().start()
+        assertEquals(listOf(lost), alice.messages())
+        assertEquals("packet:hello", bob.receiveFrom(alice).single().text)
+        assertEquals(listOf("hello"), alice.sent)
+
+        alice.launch().start()
+        assertTrue(alice.messages().isEmpty())
+    }
+
+    @Test
+    fun `reconnecting does not publish an unanswered message twice`() {
+        val alice = device("alice", 'a')
+        val bob = device("bob", 'b')
+        befriend(alice, bob)
+        alice.relayAnswers = false
+        alice.send(bob, "hello")
+
+        alice.messenger.onConnected()
+
+        assertEquals(1, alice.messages().size)
+    }
+
+    @Test
+    fun `wipe forgets unanswered messages`() {
+        val alice = device("alice", 'a')
+        val bob = device("bob", 'b')
+        befriend(alice, bob)
+        alice.relayAnswers = false
+        alice.send(bob, "hello")
+        alice.takeMessages()
+
+        alice.messenger.wipe()
+        alice.launch().start()
+
+        assertTrue(alice.messages().isEmpty())
     }
 
     @Test
