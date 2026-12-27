@@ -2,10 +2,17 @@ package com.radixrelay.android.lotl
 
 import com.google.gson.Gson
 import com.radixrelay.android.identity.SecretStore
+import com.radixrelay.android.nostr.NostrEvent
 
-data class QueuedMessage(val lotlPubkey: String, val payload: String, val messageID: String?)
+/** @property event the encrypted message, or null while it cannot be encrypted or sent */
+data class QueuedMessage(
+    val lotlPubkey: String,
+    val payload: String,
+    val messageID: String?,
+    val event: NostrEvent? = null
+)
 
-/** Holds messages that cannot be encrypted yet, in protected storage so that they survive a restart */
+/** Holds messages until a relay accepts them, in protected storage so that they survive a restart */
 class OutgoingQueue(private val secrets: SecretStore) {
     private val gson = Gson()
     private val messages: MutableList<QueuedMessage> by lazy { load() }
@@ -16,17 +23,16 @@ class OutgoingQueue(private val secrets: SecretStore) {
         save()
     }
 
-    /** Removes the messages that [send] accepts */
     @Synchronized
-    fun drain(send: (QueuedMessage) -> Boolean) {
-        val waiting = messages.toList()
-        if (messages.removeAll(waiting.filter(send).toSet())) save()
-    }
+    fun encryptedEvents(): List<NostrEvent> = messages.mapNotNull { it.event }
 
-    /** Readdresses messages to a contact who has a new key */
+    /** Replaces each message with the result of [transform], or removes it if the result is null */
     @Synchronized
-    fun readdress(oldPubkey: String, newPubkey: String) {
-        messages.replaceAll { if (it.lotlPubkey == oldPubkey) it.copy(lotlPubkey = newPubkey) else it }
+    fun update(transform: (QueuedMessage) -> QueuedMessage?) {
+        val updated = messages.mapNotNull(transform)
+        if (updated == messages) return
+        messages.clear()
+        messages.addAll(updated)
         save()
     }
 

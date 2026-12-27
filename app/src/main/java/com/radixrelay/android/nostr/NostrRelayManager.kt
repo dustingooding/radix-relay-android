@@ -2,8 +2,12 @@ package com.radixrelay.android.nostr
 
 import android.util.Log
 import com.google.gson.Gson
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import com.google.gson.JsonArray
 import com.google.gson.JsonParser
@@ -55,6 +59,11 @@ class NostrRelayManager private constructor() {
         }
 
         fun defaultRelays(): List<String> = DEFAULT_RELAYS
+
+        private fun signalFlow() = MutableSharedFlow<String>(
+            extraBufferCapacity = 256,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST
+        )
     }
     
     /**
@@ -78,6 +87,16 @@ class NostrRelayManager private constructor() {
     
     private val _isConnected = MutableStateFlow<Boolean>(false)
     val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
+
+    private val _connectedRelays = signalFlow()
+
+    /** Emits the URL of every relay that connects */
+    val connectedRelays: SharedFlow<String> = _connectedRelays.asSharedFlow()
+
+    private val _acceptedEvents = signalFlow()
+
+    /** Emits the ID of every event of ours that a relay accepts */
+    val acceptedEvents: SharedFlow<String> = _acceptedEvents.asSharedFlow()
     
     // Internal state
     private val relaysList = mutableListOf<Relay>()
@@ -277,6 +296,9 @@ class NostrRelayManager private constructor() {
         updateConnectionStatus()
     }
     
+    fun isConnectedToAny(relayUrls: List<String>): Boolean =
+        relaysList.any { it.isConnected && it.url in relayUrls }
+
     /**
      * Send an event to specified relays (or all if none specified)
      */
@@ -727,6 +749,7 @@ class NostrRelayManager private constructor() {
                 is NostrResponse.Ok -> {
                     val wasGiftWrap = pendingGiftWrapIDs.remove(response.eventId)
                     if (response.accepted) {
+                        _acceptedEvents.tryEmit(response.eventId)
                         Log.d(TAG, "✅ Event accepted id=${response.eventId.take(16)}... by relay: $relayUrl")
                     } else {
                         val level = if (wasGiftWrap) Log.WARN else Log.ERROR
@@ -884,6 +907,7 @@ class NostrRelayManager private constructor() {
                     }
                 }
             }
+            _connectedRelays.tryEmit(relayUrl)
         }
         
         override fun onMessage(webSocket: WebSocket, text: String) {

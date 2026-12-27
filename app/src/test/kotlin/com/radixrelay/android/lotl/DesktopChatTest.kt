@@ -83,7 +83,11 @@ class DesktopChatTest {
             return LotlMessenger(database, LotlContacts(secrets), secrets, this).also { it.start() }
         }
 
-        override fun publish(event: NostrEvent) { published += event }
+        override fun isConnected() = true
+        override fun publish(event: NostrEvent) {
+            published += event
+            if (event.kind == NostrKind.GIFT_WRAP) messenger.onAccepted(event.id)
+        }
         override fun watchBundles(authors: List<String>) { watchedAuthors = authors }
         override fun onBundleStale() = Unit
         override fun onSent(messageID: String) { sent += messageID }

@@ -57,6 +57,11 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
         override fun onAllCleared() = Unit
     }
 
+    init {
+        scope.launch { relays.connectedRelays.collect { messenger.onConnected() } }
+        scope.launch { relays.acceptedEvents.collect(messenger::onAccepted) }
+    }
+
     /** Starts receiving. Call again to replace [onGiftWrap]. */
     fun start(onGiftWrap: (NostrEvent) -> Unit) {
         scope.launch {
@@ -134,6 +139,8 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
         messenger.acceptIntroduction(text, senderAccountPubkey)
 
     // MARK: - LotlEnvironment
+
+    override fun isConnected(): Boolean = relays.isConnectedToAny(NostrRelayManager.defaultRelays())
 
     // Location relays never see lotl traffic, so they cannot connect it to a place
     override fun publish(event: NostrEvent) =

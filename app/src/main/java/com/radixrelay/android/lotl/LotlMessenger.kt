@@ -14,6 +14,10 @@ import java.util.Base64
 
 /** What a [LotlMessenger] needs from the app around it */
 interface LotlEnvironment {
+    /** Whether [publish] can reach a relay now */
+    fun isConnected(): Boolean
+
+    /** Call [LotlMessenger.onAccepted] when a relay has stored the event */
     fun publish(event: NostrEvent)
 
     /** Replaces the authors whose prekey bundles are delivered to [LotlMessenger.onBundle] */
@@ -22,7 +26,7 @@ interface LotlEnvironment {
     /** The published bundle holds an old or used key, so [LotlMessenger.publishBundle] should run soon */
     fun onBundleStale()
 
-    /** The message was encrypted and handed to the relays */
+    /** A relay has accepted the message */
     fun onSent(messageID: String)
 
     fun onSendFailed(messageID: String, reason: String)
@@ -61,6 +65,9 @@ class LotlMessenger(
     private val queue = OutgoingQueue(secrets)
     private val directory = BundleDirectory()
 
+    /** Events that the relays already have to deliver, so that reconnecting does not repeat them */
+    private val publishedSinceStart = mutableSetOf<String>()
+
     /** Fingerprints of everyone whose bundle we have seen */
     val discoveredFingerprints: StateFlow<List<String>> = directory.fingerprints
 
@@ -87,18 +94,19 @@ class LotlMessenger(
             isUnavailable = false
         } catch (e: Exception) {
             isUnavailable = true
-            queue.drain { fail(it, "encryption is unavailable"); true }
+            queue.update { fail(it, "encryption is unavailable"); null }
             throw e
         }
         maintainKeys()
         publishBundle()
-        queue.drain(::trySend)
+        sendWaiting()
     }
 
     /** Closes and deletes the database, its key, and everything we know about lotl contacts */
     @Synchronized
     fun wipe() {
         queue.clear()
+        publishedSinceStart.clear()
         directory.clear()
         publicKey = null
         fingerprint = null
@@ -174,7 +182,10 @@ class LotlMessenger(
     @Synchronized
     fun acceptOfferedKey(contact: LotlContact): Boolean {
         val accepted = contacts.acceptOfferedKey(contact) ?: return false
-        queue.readdress(contact.lotlPubkey, accepted.lotlPubkey)
+        queue.update {
+            val isHeld = it.lotlPubkey == contact.lotlPubkey && it.event == null
+            if (isHeld) it.copy(lotlPubkey = accepted.lotlPubkey) else it
+        }
         openMissingSessions()
         return true
     }
@@ -207,7 +218,7 @@ class LotlMessenger(
         contacts.withoutSession()
             .mapNotNull { directory.findByAuthor(it.lotlPubkey) }
             .forEach { openSession(lotl, it) }
-        queue.drain(::trySend)
+        sendWaiting()
         environment.watchBundles(contacts.withoutSession().map { it.lotlPubkey })
     }
 
@@ -266,8 +277,8 @@ class LotlMessenger(
     // MARK: - Messages
 
     /**
-     * Sends a message now, or as soon as the contact can receive it. Waiting messages survive a
-     * restart.
+     * Sends a message now, or as soon as a relay is connected and the contact can receive it. The
+     * message survives a restart until a relay accepts it.
      *
      * @param packet `bitchat1:` packet, for contacts who understand them
      * @param text plain text for other contacts, or null if they should not receive anything
@@ -281,7 +292,23 @@ class LotlMessenger(
             fail(message, "encryption is unavailable")
             return
         }
-        if (!trySend(message)) queue.add(message)
+        queue.add(message)
+        sendWaiting()
+    }
+
+    /** Call when a relay is connected */
+    @Synchronized
+    fun onConnected() = sendWaiting()
+
+    /** Call when a relay has accepted an event */
+    @Synchronized
+    fun onAccepted(eventId: String) {
+        queue.update { message ->
+            if (message.event?.id != eventId) return@update message
+            message.messageID?.let(environment::onSent)
+            null
+        }
+        publishedSinceStart.remove(eventId)
     }
 
     @Synchronized
@@ -306,7 +333,7 @@ class LotlMessenger(
 
         val lotlPubkey = checkNotNull(lotl.getPeerNostrPubkey(message.fingerprint))
         val contact = contacts.recordMessage(lotlPubkey, message.fingerprint)
-        queue.drain(::trySend)
+        sendWaiting()
 
         val text = String(message.plaintext, Charsets.UTF_8)
 
@@ -332,24 +359,35 @@ class LotlMessenger(
 
     // MARK: - Helpers
 
-    /** Returns false if the message must wait. Never falls back to another protocol. */
-    private fun trySend(message: QueuedMessage): Boolean {
-        val lotl = lotl ?: return false
-        val contact = contacts.find(message.lotlPubkey) ?: return false
+    /**
+     * Encrypts and publishes what can be sent. Messages stay readable in the queue while offline,
+     * because the date inside an encrypted event decides whether recipients still look for it.
+     */
+    private fun sendWaiting() {
+        if (!environment.isConnected()) return
+        queue.update(::encryptIfPossible)
+        queue.encryptedEvents()
+            .filter { publishedSinceStart.add(it.id) }
+            .forEach(environment::publish)
+    }
+
+    /** Returns null if encryption failed. Never falls back to another protocol. */
+    private fun encryptIfPossible(message: QueuedMessage): QueuedMessage? {
+        val lotl = lotl ?: return message
+        val contact = contacts.find(message.lotlPubkey) ?: return message
         val fingerprint = contact.fingerprint
-        if (!contact.canReceive || fingerprint == null) return false
-        try {
+        if (message.event != null || !contact.canReceive || fingerprint == null) return message
+        return try {
             val event = lotl.wrapForNostr(
                 fingerprint,
                 message.payload.toByteArray(Charsets.UTF_8),
                 RadixProtocol.NOSTR_CONFIG
             )
-            environment.publish(checkNotNull(NostrEvent.fromJsonString(event)))
-            message.messageID?.let(environment::onSent)
+            message.copy(event = checkNotNull(NostrEvent.fromJsonString(event)))
         } catch (e: Exception) {
             fail(message, e.message ?: "encryption failed")
+            null
         }
-        return true
     }
 
     private fun fail(message: QueuedMessage, reason: String) {
