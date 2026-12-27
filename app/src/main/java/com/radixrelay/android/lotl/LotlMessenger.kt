@@ -4,6 +4,7 @@ import android.util.Log
 import com.radixrelay.android.identity.SecretStore
 import com.radixrelay.android.nostr.NostrEvent
 import com.radixrelay.android.nostr.NostrKind
+import kotlinx.coroutines.flow.StateFlow
 import uniffi.lotl.Lotl
 import uniffi.lotl.LotlException
 import uniffi.lotl.NostrDecryptResult
@@ -20,6 +21,9 @@ interface LotlEnvironment {
 
     /** The published bundle holds a used key, so [LotlMessenger.publishBundle] should run soon */
     fun onBundleStale()
+
+    /** The message was encrypted and handed to the relays */
+    fun onSent(messageID: String)
 
     fun onSendFailed(messageID: String, reason: String)
 
@@ -55,10 +59,19 @@ class LotlMessenger(
     private var lotl: Lotl? = null
     private var isUnavailable = false
     private val queue = OutgoingQueue(secrets)
+    private val directory = BundleDirectory()
+
+    /** Fingerprints of everyone whose bundle we have seen */
+    val discoveredFingerprints: StateFlow<List<String>> = directory.fingerprints
 
     /** Our Nostr key for lotl, or null while the messenger is not started */
     @get:Synchronized
     var publicKey: String? = null
+        private set
+
+    /** Identifies us to people who want to write to us */
+    @get:Synchronized
+    var fingerprint: String? = null
         private set
 
     // MARK: - Lifecycle
@@ -69,6 +82,7 @@ class LotlMessenger(
         try {
             val opened = database.open()
             publicKey = opened.nostrPublicKey(RadixProtocol.NOSTR_CONFIG)
+            fingerprint = opened.getFingerprint()
             lotl = opened
             isUnavailable = false
         } catch (e: Exception) {
@@ -85,7 +99,9 @@ class LotlMessenger(
     @Synchronized
     fun wipe() {
         queue.clear()
+        directory.clear()
         publicKey = null
+        fingerprint = null
         lotl?.close()
         lotl = null
         contacts.clear()
@@ -120,6 +136,8 @@ class LotlMessenger(
 
     // MARK: - Contacts
 
+    val allContacts: StateFlow<List<LotlContact>> get() = contacts.all
+
     fun findContact(pubkey: String): LotlContact? = contacts.find(pubkey)
 
     /** Creates the statement that tells a NIP-17 contact which lotl key is ours */
@@ -148,50 +166,99 @@ class LotlMessenger(
             Log.w(TAG, "Rejected a lotl introduction")
             return false
         }
-        watchMissingBundles()
+        openMissingSessions()
         return true
     }
 
+    /**
+     * Adds someone from [discoveredFingerprints], or renames an existing contact.
+     *
+     * @return the contact, or null if nobody with this fingerprint was discovered
+     */
     @Synchronized
-    fun watchMissingBundles() {
+    fun addContact(fingerprint: String, nickname: String): LotlContact? {
+        val lotlPubkey = contacts.findByFingerprint(fingerprint)?.lotlPubkey
+            ?: addDiscoveredContact(fingerprint)
+            ?: return null
+        if (nickname.isNotBlank()) contacts.rename(lotlPubkey, nickname.trim())
+        openMissingSessions()
+        return contacts.find(lotlPubkey)
+    }
+
+    private fun addDiscoveredContact(fingerprint: String): String? {
+        val lotl = lotl ?: return null
+        val bundle = directory.findByFingerprint(fingerprint) ?: return null
+        return contacts.add(findOwner(lotl, bundle), fingerprint).lotlPubkey
+    }
+
+    /** Opens sessions from the bundles we have, and asks relays for the others */
+    @Synchronized
+    fun openMissingSessions() {
+        val lotl = lotl ?: return
+        contacts.withoutSession()
+            .mapNotNull { directory.findByAuthor(it.lotlPubkey) }
+            .forEach { openSession(lotl, it) }
+        queue.drain(::trySend)
         environment.watchBundles(contacts.withoutSession().map { it.lotlPubkey })
     }
 
-    /** Opens a session with a contact whose bundle we were waiting for */
+    /** Remembers who published a bundle, and opens a session only if they are a contact */
     @Synchronized
     fun onBundle(event: NostrEvent) {
         val lotl = lotl ?: return
-        val contact = contacts.find(event.pubkey) ?: return
-        val isWanted = contact.lotlPubkey == event.pubkey && contact.fingerprint == null
-        if (!isWanted || event.content.isEmpty() || !event.isValidSignature()) return
+        val isBundle = event.kind == NostrKind.APP_DATA &&
+            listOf("d", RadixProtocol.BUNDLE_TAG) in event.tags
+        val isOurs = event.pubkey == publicKey
+        if (!isBundle || isOurs || directory.isOutdated(event) || !event.isValidSignature()) return
 
+        if (event.content.isEmpty()) {
+            directory.record(event, null)
+            return
+        }
         val version = event.tags.firstOrNull { it.size > 1 && it[0] == "radix_version" }?.get(1)
         if (version == null || !RadixProtocol.isCompatible(version)) {
             Log.w(TAG, "Ignored a bundle from an incompatible release: $version")
             return
         }
-
-        try {
-            val bundle = Base64.getDecoder().decode(event.content)
-            val fingerprint = lotl.processNostrBundle(bundle, null, RadixProtocol.NOSTR_CONFIG)
-            if (lotl.getPeerNostrPubkey(fingerprint) != event.pubkey) {
-                Log.w(TAG, "Ignored a bundle published under someone else's key")
-                return
-            }
-            contacts.recordSession(event.pubkey, fingerprint)
+        val owner = try {
+            lotl.fingerprintFromNostrBundle(decodeBundle(event), RadixProtocol.NOSTR_CONFIG)
         } catch (e: Exception) {
             Log.w(TAG, "Ignored an unusable bundle: ${e.message}")
             return
         }
-        queue.drain(::trySend)
-        watchMissingBundles()
+        if (owner == fingerprint) return
+        directory.record(event, owner)
+        if (contacts.withoutSession().any { it.lotlPubkey == event.pubkey }) openMissingSessions()
     }
+
+    private fun openSession(lotl: Lotl, bundle: PublishedBundle) {
+        try {
+            if (findOwner(lotl, bundle) != bundle.event.pubkey) {
+                Log.w(TAG, "Ignored a bundle published under someone else's key")
+                return
+            }
+            lotl.processNostrBundle(decodeBundle(bundle.event), null, RadixProtocol.NOSTR_CONFIG)
+            contacts.recordSession(bundle.event.pubkey, bundle.fingerprint)
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not open a session: ${e.message}")
+        }
+    }
+
+    /** Returns the Nostr key that a bundle proves, which may differ from the event's author */
+    private fun findOwner(lotl: Lotl, bundle: PublishedBundle): String {
+        val fingerprint = lotl.addContactFromNostrBundle(
+            decodeBundle(bundle.event), null, RadixProtocol.NOSTR_CONFIG
+        )
+        return checkNotNull(lotl.getPeerNostrPubkey(fingerprint))
+    }
+
+    private fun decodeBundle(event: NostrEvent): ByteArray = Base64.getDecoder().decode(event.content)
 
     // MARK: - Messages
 
     /**
-     * Sends a message now, or as soon as there is a session with the contact. Waiting messages
-     * survive a restart.
+     * Sends a message now, or as soon as the contact can receive it. Waiting messages survive a
+     * restart.
      *
      * @param packet `bitchat1:` packet, for contacts who understand them
      * @param text plain text for other contacts, or null if they should not receive anything
@@ -259,7 +326,9 @@ class LotlMessenger(
     /** Returns false if the message must wait. Never falls back to another protocol. */
     private fun trySend(message: QueuedMessage): Boolean {
         val lotl = lotl ?: return false
-        val fingerprint = contacts.find(message.lotlPubkey)?.fingerprint ?: return false
+        val contact = contacts.find(message.lotlPubkey) ?: return false
+        val fingerprint = contact.fingerprint
+        if (!contact.hasSession || fingerprint == null) return false
         try {
             val event = lotl.wrapForNostr(
                 fingerprint,
@@ -267,6 +336,7 @@ class LotlMessenger(
                 RadixProtocol.NOSTR_CONFIG
             )
             environment.publish(checkNotNull(NostrEvent.fromJsonString(event)))
+            message.messageID?.let(environment::onSent)
         } catch (e: Exception) {
             fail(message, e.message ?: "encryption failed")
         }

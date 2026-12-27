@@ -26,6 +26,8 @@ import java.util.Date
 import kotlin.random.Random
 import com.radixrelay.android.services.VerificationService
 import com.radixrelay.android.identity.SecureIdentityStateManager
+import com.radixrelay.android.lotl.LotlContact
+import com.radixrelay.android.lotl.LotlService
 import com.radixrelay.android.noise.NoiseSession
 import com.radixrelay.android.nostr.GeohashAliasRegistry
 import com.radixrelay.android.util.dataFromHexString
@@ -411,6 +413,32 @@ class ChatViewModel(
         clearMeshMentionNotifications()
         // Ensure sheet is hidden
         hidePrivateChatSheet()
+    }
+
+    // MARK: - lotl Contacts
+
+    private val lotl by lazy { LotlService.getInstance(getApplication()) }
+    val lotlContacts: StateFlow<List<LotlContact>> get() = lotl.contacts
+    val discoveredFingerprints: StateFlow<List<String>> get() = lotl.discoveredFingerprints
+
+    suspend fun ourLotlFingerprint(): String? = lotl.ourFingerprint()
+
+    fun discoverLotlContacts() = lotl.discoverContacts()
+
+    fun findLotlContact(peerID: String): LotlContact? =
+        com.radixrelay.android.nostr.NostrTransport.getInstance(getApplication()).findLotlContact(peerID)
+
+    /** Adds or renames a contact, then opens their chat */
+    fun addLotlContact(fingerprint: String, nickname: String) {
+        viewModelScope.launch {
+            lotl.addContact(fingerprint, nickname)?.let(::openLotlChat)
+        }
+    }
+
+    fun openLotlChat(contact: LotlContact) {
+        GeohashAliasRegistry.put(contact.conversationKey, contact.conversationPubkey)
+        showPrivateChatSheet(contact.conversationKey)
+        hideMeshPeerList()
     }
 
     // MARK: - Open Latest Unread Private Chat

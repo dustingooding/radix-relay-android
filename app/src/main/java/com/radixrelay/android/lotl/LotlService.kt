@@ -20,8 +20,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /** Connects [LotlMessenger] to relays, favorites, and app storage */
@@ -43,6 +45,8 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
     private var maintenanceJob: Job? = null
     @Volatile
     private var republishJob: Job? = null
+    @Volatile
+    private var isDiscovering = false
     private val introducedTo = mutableSetOf<String>()
 
     private val favoritesListener = object : FavoritesChangeListener {
@@ -63,7 +67,7 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
                 return@launch
             }
             subscribeToMessages(onGiftWrap)
-            messenger.watchMissingBundles()
+            messenger.openMissingSessions()
             FavoritesPersistenceService.shared.addListener(favoritesListener)
             introduceToFavorites()
             startKeyMaintenance()
@@ -75,12 +79,37 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
         maintenanceJob?.cancel()
         maintenanceJob = null
         republishJob?.cancel()
-        listOf(MESSAGES_SUBSCRIPTION, BUNDLES_SUBSCRIPTION).forEach(relays::unsubscribe)
+        listOf(MESSAGES_SUBSCRIPTION, BUNDLES_SUBSCRIPTION, DIRECTORY_SUBSCRIPTION).forEach(relays::unsubscribe)
+        isDiscovering = false
         messenger.wipe()
         synchronized(introducedTo) { introducedTo.clear() }
     }
 
+    val contacts: StateFlow<List<LotlContact>> get() = messenger.allContacts
+
+    val discoveredFingerprints: StateFlow<List<String>> = messenger.discoveredFingerprints
+
     fun findContact(pubkey: String): LotlContact? = messenger.findContact(pubkey)
+
+    suspend fun ourFingerprint(): String? = withContext(dispatcher) { messenger.fingerprint }
+
+    /** Collects the bundles of all Radix Relay users until the app stops */
+    fun discoverContacts() {
+        scope.launch {
+            if (messenger.publicKey == null || isDiscovering) return@launch
+            isDiscovering = true
+            relays.subscribe(
+                filter = NostrFilter.preKeyBundles(RadixProtocol.BUNDLE_TAG),
+                id = DIRECTORY_SUBSCRIPTION,
+                handler = ::onBundle,
+                targetRelayUrls = NostrRelayManager.defaultRelays()
+            )
+        }
+    }
+
+    /** See [LotlMessenger.addContact] */
+    suspend fun addContact(fingerprint: String, nickname: String): LotlContact? =
+        withContext(dispatcher) { messenger.addContact(fingerprint, nickname) }
 
     /** See [LotlMessenger.send] */
     fun send(pubkey: String, packet: String, text: String? = null, messageID: String? = null) {
@@ -106,9 +135,9 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
             return
         }
         relays.subscribe(
-            filter = NostrFilter.preKeyBundlesFrom(authors, RadixProtocol.BUNDLE_TAG),
+            filter = NostrFilter.preKeyBundles(RadixProtocol.BUNDLE_TAG, authors),
             id = BUNDLES_SUBSCRIPTION,
-            handler = { event -> scope.launch { messenger.onBundle(event) } },
+            handler = ::onBundle,
             targetRelayUrls = NostrRelayManager.defaultRelays()
         )
     }
@@ -125,12 +154,19 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
         }
     }
 
+    override fun onSent(messageID: String) =
+        AppStateStore.updatePrivateMessageStatus(messageID, DeliveryStatus.Sent)
+
     override fun onSendFailed(messageID: String, reason: String) =
         AppStateStore.updatePrivateMessageStatus(messageID, DeliveryStatus.Failed(reason))
 
     override fun currentTimeMillis(): Long = System.currentTimeMillis()
 
     // MARK: - Helpers
+
+    private fun onBundle(event: NostrEvent) {
+        scope.launch { messenger.onBundle(event) }
+    }
 
     private fun subscribeToMessages(onGiftWrap: (NostrEvent) -> Unit) {
         val publicKey = messenger.publicKey ?: return
@@ -177,6 +213,7 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
         private const val TAG = "LotlService"
         private const val MESSAGES_SUBSCRIPTION = "lotl-messages"
         private const val BUNDLES_SUBSCRIPTION = "lotl-bundles"
+        private const val DIRECTORY_SUBSCRIPTION = "lotl-directory"
         private const val REPUBLISH_DELAY_MS = 3_000L
         private const val MAINTENANCE_INTERVAL_MS = 24 * 60 * 60 * 1000L
 

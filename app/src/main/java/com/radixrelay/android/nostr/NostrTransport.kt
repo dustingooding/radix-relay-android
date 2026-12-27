@@ -3,6 +3,7 @@ package com.radixrelay.android.nostr
 import android.content.Context
 import android.util.Log
 import com.radixrelay.android.favorites.FavoritesPersistenceService
+import com.radixrelay.android.lotl.LotlContact
 import com.radixrelay.android.lotl.LotlService
 import com.radixrelay.android.model.ReadReceipt
 import com.radixrelay.android.model.NoisePayloadType
@@ -50,6 +51,10 @@ class NostrTransport(
     
     /** Contacts who use lotl are only ever written to over lotl */
     fun isLotlContact(pubkeyHex: String): Boolean = lotl.findContact(pubkeyHex) != null
+
+    /** Finds the lotl contact behind any kind of conversation key */
+    fun findLotlContact(peerID: String): LotlContact? =
+        runCatching { resolveRecipientHex(peerID) }.getOrNull()?.let(lotl::findContact)
 
     fun sendPrivateMessage(
         content: String,
