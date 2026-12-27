@@ -301,6 +301,29 @@ impl Lotl {
         Ok(bundle.into())
     }
 
+    /// Verifies a bundle and returns its owner's fingerprint, without storing anything
+    #[cfg(feature = "nostr")]
+    pub fn fingerprint_from_nostr_bundle(
+        &self,
+        bundle: Vec<u8>,
+        config: NostrConfig,
+    ) -> Result<String, LotlError> {
+        let lotl = self.inner.lock().unwrap();
+        Ok(lotl.fingerprint_from_nostr_bundle(&bundle, &config.into())?)
+    }
+
+    /// Verifies a bundle and stores its owner's keys, without opening a session
+    #[cfg(feature = "nostr")]
+    pub fn add_contact_from_nostr_bundle(
+        &self,
+        bundle: Vec<u8>,
+        alias: Option<String>,
+        config: NostrConfig,
+    ) -> Result<String, LotlError> {
+        let lotl = self.inner.lock().unwrap();
+        Ok(lotl.add_contact_from_nostr_bundle(&bundle, alias, &config.into())?)
+    }
+
     #[cfg(feature = "nostr")]
     pub fn process_nostr_bundle(
         &self,
