@@ -441,6 +441,8 @@ class ChatViewModel(
         hideMeshPeerList()
     }
 
+    fun acceptOfferedKey(contact: LotlContact) = lotl.acceptOfferedKey(contact)
+
     // MARK: - Open Latest Unread Private Chat
 
     fun openLatestUnreadPrivateChat() {

@@ -831,6 +831,10 @@ fun PrivateChatSheet(
 
                     HorizontalDivider(color = colorScheme.outline.copy(alpha = 0.3f))
 
+                    if (lotlContact?.offeredKey != null) {
+                        ChangedKeyBanner(onAccept = { viewModel.acceptOfferedKey(lotlContact) })
+                    }
+
                     // Messages list
                     var forceScrollToBottom by remember { mutableStateOf(false) }
                     var isScrolledUp by remember { mutableStateOf(false) }
