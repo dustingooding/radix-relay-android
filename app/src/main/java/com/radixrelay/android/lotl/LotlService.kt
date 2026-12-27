@@ -79,15 +79,20 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
         }
     }
 
-    /** Destroys the lotl identity. Returns when nothing is left on disk. */
+    /**
+     * Destroys the lotl identity. Returns when nothing is left on disk.
+     *
+     * Open connections carry one last event that withdraws the identity. Offline, it is skipped.
+     */
     fun wipe() {
         maintenanceJob?.cancel()
         maintenanceJob = null
         republishJob?.cancel()
         listOf(MESSAGES_SUBSCRIPTION, BUNDLES_SUBSCRIPTION, DIRECTORY_SUBSCRIPTION).forEach(relays::unsubscribe)
         isDiscovering = false
-        messenger.wipe()
+        val withdrawal = messenger.wipe()
         synchronized(introducedTo) { introducedTo.clear() }
+        withdrawal?.let { relays.sendOnceIfConnected(it, NostrRelayManager.defaultRelays()) }
     }
 
     val contacts: StateFlow<List<LotlContact>> get() = messenger.allContacts

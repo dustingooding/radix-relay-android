@@ -178,6 +178,25 @@ class RelayReconnectionTest {
         assertEquals(0, sockets.last().timesSent(event))
     }
 
+    @Test
+    fun `farewell goes only to open connections and is not kept`() = runTest {
+        val relays = relayManager()
+        relays.sendOnceIfConnected(event, NostrRelayManager.defaultRelays())
+        relays.connect()
+        runCurrent()
+        relays.sendOnceIfConnected(event, NostrRelayManager.defaultRelays())
+        sockets.last().open()
+        assertEquals(0, sockets.last().timesSent(event))
+
+        relays.sendOnceIfConnected(event, NostrRelayManager.defaultRelays())
+        assertEquals(1, sockets.last().timesSent(event))
+
+        relays.onNetworkChanged()
+        runCurrent()
+        sockets.last().open()
+        assertEquals(0, sockets.last().timesSent(event))
+    }
+
     private companion object {
         val event = NostrEvent(
             id = "e".repeat(64), pubkey = "a".repeat(64), createdAt = 1, kind = NostrKind.GIFT_WRAP,
