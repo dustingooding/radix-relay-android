@@ -56,6 +56,7 @@ class GeohashRepository(
         geohashParticipants.clear()
         geoNicknames.clear()
         nostrKeyMapping.clear()
+        conversationGeohash.clear()
         state.setGeohashPeople(emptyList())
         state.setTeleportedGeo(emptySet())
         state.setGeohashParticipantCounts(emptyMap())

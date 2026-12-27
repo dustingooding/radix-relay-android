@@ -3,6 +3,7 @@ package com.radixrelay.android.ui
 import com.radixrelay.android.model.BitchatMessage
 import com.radixrelay.android.model.DeliveryStatus
 import com.radixrelay.android.model.insertByTimestamp
+import com.radixrelay.android.services.AppStateStore
 import java.util.*
 import java.util.Collections
 
@@ -352,6 +353,8 @@ class MessageManager(private val state: ChatState) {
     // MARK: - Emergency Clear
     
     fun clearAllMessages() {
+        // The UI mirrors this store, so anything left in it would return with the next message
+        AppStateStore.clear()
         state.setMessages(emptyList())
         state.setPrivateChats(emptyMap())
         state.setChannelMessages(emptyMap())

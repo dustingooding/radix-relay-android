@@ -907,6 +907,12 @@ class ChatViewModel(
     fun panicClearAllData() {
         Log.w(TAG, "🚨 PANIC MODE ACTIVATED - Clearing all sensitive data")
         
+        // Stop the sources of messages before clearing what they delivered
+        clearAllMeshServiceData()
+        geohashViewModel.cancelIncomingMessages()
+        com.radixrelay.android.services.MessageRouter.tryGetInstance()?.clearQueuedMessages()
+        com.radixrelay.android.nostr.NostrTransport.getInstance(getApplication()).clearQueuedReceipts()
+
         // Clear all UI managers
         messageManager.clearAllMessages()
         channelManager.clearAllChannels()
@@ -917,9 +923,6 @@ class ChatViewModel(
         try {
             com.radixrelay.android.services.SeenMessageStore.getInstance(getApplication()).clear()
         } catch (_: Exception) { }
-        
-        // Clear all mesh service data
-        clearAllMeshServiceData()
         
         // Clear all cryptographic data
         clearAllCryptographicData()
