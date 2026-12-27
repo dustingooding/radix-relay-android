@@ -55,7 +55,7 @@ class GeohashViewModel(
         state = state,
         privateChatManager = privateChatManager,
         meshDelegateHandler = meshDelegateHandler,
-        scope = viewModelScope,
+        parentScope = viewModelScope,
         repo = repo,
         dataManager = dataManager
     )
@@ -154,6 +154,8 @@ class GeohashViewModel(
             }
         }
     }
+
+    fun cancelIncomingMessages() = dmHandler.cancelAll()
 
     fun panicReset() {
         repo.clearAll()

@@ -128,6 +128,8 @@ class NostrTransport(
         processReadQueueIfNeeded()
     }
     
+    fun clearQueuedReceipts() = readQueue.clear()
+
     private fun processReadQueueIfNeeded() {
         if (isSendingReadAcks) return
         if (readQueue.isEmpty()) return

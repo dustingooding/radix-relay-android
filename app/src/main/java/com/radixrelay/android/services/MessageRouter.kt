@@ -131,6 +131,10 @@ class MessageRouter private constructor(
         }
     }
 
+    fun hasQueuedMessages(): Boolean = outbox.isNotEmpty()
+
+    fun clearQueuedMessages() = outbox.clear()
+
     // Flush any queued messages for a specific peerID
     fun flushOutboxFor(peerID: String) {
         val queued = outbox[peerID] ?: return

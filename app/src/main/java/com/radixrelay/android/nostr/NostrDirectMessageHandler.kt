@@ -20,7 +20,11 @@ import com.radixrelay.android.ui.MeshDelegateHandler
 import com.radixrelay.android.ui.PrivateChatManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.plus
 import kotlinx.coroutines.withContext
 import java.util.Date
 
@@ -29,7 +33,7 @@ class NostrDirectMessageHandler(
     private val state: ChatState,
     private val privateChatManager: PrivateChatManager,
     private val meshDelegateHandler: MeshDelegateHandler,
-    private val scope: CoroutineScope,
+    parentScope: CoroutineScope,
     private val repo: GeohashRepository,
     private val dataManager: com.radixrelay.android.ui.DataManager
 ) {
@@ -38,6 +42,8 @@ class NostrDirectMessageHandler(
         private const val PACKET_PREFIX = "bitchat1:"
     }
 
+    private val tasks = SupervisorJob(parentScope.coroutineContext[Job])
+    private val scope = parentScope + tasks
     private val seenStore by lazy { SeenMessageStore.getInstance(application) }
     private val lotl by lazy { LotlService.getInstance(application) }
     private val nostrTransport by lazy { NostrTransport.getInstance(application) }
@@ -57,6 +63,12 @@ class NostrDirectMessageHandler(
             seen.remove(old)
         }
         return false
+    }
+
+    /** Drops messages that were received but not shown yet */
+    fun cancelAll() {
+        tasks.cancelChildren()
+        reportedDowngrades.clear()
     }
 
     /** Handles a gift wrap for either of our account keys: lotl's, or the one used for NIP-17 */

@@ -484,6 +484,7 @@ class PrivateChatManager(
 
     fun clearAllPrivateChats() {
         state.setSelectedPrivateChatPeer(null)
+        state.setPrivateChatSheetPeer(null)
         state.setUnreadPrivateMessages(emptySet())
 
         // Clear unread messages tracking
