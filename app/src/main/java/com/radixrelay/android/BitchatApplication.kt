@@ -1,6 +1,8 @@
 package com.radixrelay.android
 
 import android.app.Application
+import com.radixrelay.android.net.NetworkMonitor
+import com.radixrelay.android.nostr.NostrRelayManager
 import com.radixrelay.android.nostr.RelayDirectory
 import com.radixrelay.android.ui.theme.ThemePreferenceManager
 import com.radixrelay.android.net.ArtiTorManager
@@ -21,6 +23,11 @@ class BitchatApplication : Application() {
 
         // Initialize relay directory (loads assets/nostr_relays.csv)
         RelayDirectory.initialize(this)
+
+        // Relay connections do not survive a change of network
+        try {
+            NetworkMonitor.start(this) { NostrRelayManager.shared.onNetworkChanged() }
+        } catch (_: Exception) { }
 
         // Initialize LocationNotesManager dependencies early so sheet subscriptions can start immediately
         try { com.radixrelay.android.nostr.LocationNotesInitializer.initialize(this) } catch (_: Exception) { }

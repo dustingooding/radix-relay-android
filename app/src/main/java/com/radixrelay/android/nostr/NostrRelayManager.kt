@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import com.google.gson.JsonArray
 import com.google.gson.JsonParser
+import com.radixrelay.android.net.OkHttpProvider
 import kotlinx.coroutines.*
 import okhttp3.*
 import java.util.concurrent.ConcurrentHashMap
@@ -22,7 +23,11 @@ import kotlin.math.pow
  * Manages WebSocket connections to Nostr relays
  * Compatible with iOS implementation with Android-specific optimizations
  */
-class NostrRelayManager private constructor() {
+class NostrRelayManager internal constructor(
+    /** Called for every connection, because the client depends on the Tor setting */
+    private val webSocketFactory: () -> WebSocket.Factory = OkHttpProvider::webSocketClient,
+    private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+) {
     
     companion object {
         @JvmStatic
@@ -49,7 +54,6 @@ class NostrRelayManager private constructor() {
         private const val INITIAL_BACKOFF_INTERVAL = com.radixrelay.android.util.AppConstants.Nostr.INITIAL_BACKOFF_INTERVAL_MS  // 1 second
         private const val MAX_BACKOFF_INTERVAL = com.radixrelay.android.util.AppConstants.Nostr.MAX_BACKOFF_INTERVAL_MS    // 5 minutes
         private const val BACKOFF_MULTIPLIER = com.radixrelay.android.util.AppConstants.Nostr.BACKOFF_MULTIPLIER
-        private const val MAX_RECONNECT_ATTEMPTS = com.radixrelay.android.util.AppConstants.Nostr.MAX_RECONNECT_ATTEMPTS
         
         // Track gift-wraps we initiated for logging
         private val pendingGiftWrapIDs = ConcurrentHashMap.newKeySet<String>()
@@ -101,6 +105,11 @@ class NostrRelayManager private constructor() {
     // Internal state
     private val relaysList = mutableListOf<Relay>()
     private val connections = ConcurrentHashMap<String, WebSocket>()
+    private val connectionLock = Any()
+    private val reconnectJobs = ConcurrentHashMap<String, Job>()
+
+    @Volatile
+    private var shouldBeConnected = false
     private val subscriptions = ConcurrentHashMap<String, Set<String>>() // relay URL -> subscription IDs
     private val messageHandlers = ConcurrentHashMap<String, (NostrEvent) -> Unit>()
     
@@ -127,16 +136,9 @@ class NostrRelayManager private constructor() {
     private val messageQueue = mutableListOf<Pair<NostrEvent, List<String>>>()
     private val messageQueueLock = Any()
     
-    // Coroutine scope for background operations
-    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    
     // Subscription validation timer
     private var subscriptionValidationJob: Job? = null
     private val SUBSCRIPTION_VALIDATION_INTERVAL = com.radixrelay.android.util.AppConstants.Nostr.SUBSCRIPTION_VALIDATION_INTERVAL_MS // 30 seconds
-    
-    // OkHttp client for WebSocket connections (via provider to honor Tor)
-    private val httpClient: OkHttpClient
-        get() = com.radixrelay.android.net.OkHttpProvider.webSocketClient()
     
     private val gson by lazy { NostrRequest.createGson() }
     
@@ -263,6 +265,7 @@ class NostrRelayManager private constructor() {
      */
     fun connect() {
         Log.d(TAG, "🌐 Connecting to ${relaysList.size} Nostr relays")
+        shouldBeConnected = true
         
         scope.launch {
             relaysList.forEach { relay ->
@@ -281,14 +284,20 @@ class NostrRelayManager private constructor() {
      */
     fun disconnect() {
         Log.d(TAG, "Disconnecting from all relays")
+        shouldBeConnected = false
         
         // Stop subscription validation
         stopSubscriptionValidation()
         
-        connections.values.forEach { webSocket ->
-            webSocket.close(1000, "Manual disconnect")
+        reconnectJobs.values.forEach { it.cancel() }
+        reconnectJobs.clear()
+        synchronized(connectionLock) {
+            connections.values.forEach { webSocket ->
+                webSocket.close(1000, "Manual disconnect")
+            }
+            connections.clear()
         }
-        connections.clear()
+        relaysList.forEach { it.isConnected = false }
         
         // Clear subscriptions
         subscriptions.clear()
@@ -465,6 +474,11 @@ class NostrRelayManager private constructor() {
         connect()
     }
     
+    /** Call when the device has moved to another network, where the old connections are dead */
+    fun onNetworkChanged() {
+        if (shouldBeConnected) resetAllConnections()
+    }
+
     /**
      * Force re-establishment of all subscriptions on currently connected relays
      * Useful for ensuring subscription consistency after network issues
@@ -641,11 +655,13 @@ class NostrRelayManager private constructor() {
     // MARK: - Private Methods
     
     private suspend fun connectToRelay(urlString: String) {
-        // Skip if we already have a connection
-        if (connections.containsKey(urlString)) {
-            return
+        // Listeners take the same lock, so they never see a socket that is not registered yet
+        synchronized(connectionLock) {
+            if (!connections.containsKey(urlString)) openConnection(urlString)
         }
-        
+    }
+
+    private fun openConnection(urlString: String) {
         Log.v(TAG, "Attempting to connect to Nostr relay: $urlString")
         
         try {
@@ -653,12 +669,12 @@ class NostrRelayManager private constructor() {
                 .url(urlString)
                 .build()
             
-            val webSocket = httpClient.newWebSocket(request, RelayWebSocketListener(urlString))
+            val webSocket = webSocketFactory().newWebSocket(request, RelayWebSocketListener(urlString))
             connections[urlString] = webSocket
             
         } catch (e: Exception) {
             Log.e(TAG, "❌ Failed to create WebSocket connection to $urlString: ${e.message}")
-            handleDisconnection(urlString, e)
+            scheduleReconnection(urlString, e)
         }
     }
     
@@ -770,35 +786,21 @@ class NostrRelayManager private constructor() {
         }
     }
     
-    private fun handleDisconnection(relayUrl: String, error: Throwable) {
-        connections.remove(relayUrl)
-        // NOTE: Don't remove subscriptions here - keep them for restoration on reconnection
-        // subscriptions.remove(relayUrl)  // REMOVED - this was causing subscription loss
-        
+    private fun isCurrent(relayUrl: String, webSocket: WebSocket): Boolean =
+        synchronized(connectionLock) { connections[relayUrl] === webSocket }
+
+    private fun handleDisconnection(relayUrl: String, webSocket: WebSocket, error: Throwable) {
+        // A replaced socket may close long after its successor has connected
+        val wasCurrent = synchronized(connectionLock) { connections.remove(relayUrl, webSocket) }
+        if (wasCurrent) scheduleReconnection(relayUrl, error)
+    }
+
+    private fun scheduleReconnection(relayUrl: String, error: Throwable) {
+        // Subscriptions stay registered, so that they are restored on reconnection
         updateRelayStatus(relayUrl, false, error)
         
-        // Check if this is a DNS error
-        val errorMessage = error.message?.lowercase() ?: ""
-        if (errorMessage.contains("hostname could not be found") || 
-            errorMessage.contains("dns") ||
-            errorMessage.contains("unable to resolve host")) {
-            
-            val relay = relaysList.find { it.url == relayUrl }
-            if (relay?.lastError == null) {
-                Log.w(TAG, "Nostr relay DNS failure for $relayUrl - not retrying")
-            }
-            return
-        }
-        
-        // Implement exponential backoff for non-DNS errors
         val relay = relaysList.find { it.url == relayUrl } ?: return
         relay.reconnectAttempts++
-        
-        // Stop attempting after max attempts
-        if (relay.reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
-            Log.w(TAG, "Max reconnection attempts ($MAX_RECONNECT_ATTEMPTS) reached for $relayUrl")
-            return
-        }
         
         // Calculate backoff interval
         val backoffInterval = min(
@@ -810,11 +812,11 @@ class NostrRelayManager private constructor() {
         
         Log.d(TAG, "Scheduling reconnection to $relayUrl in ${backoffInterval / 1000}s (attempt ${relay.reconnectAttempts})")
         
-        // Schedule reconnection
-        scope.launch {
+        val reconnection = scope.launch {
             delay(backoffInterval)
             connectToRelay(relayUrl)
         }
+        reconnectJobs.put(relayUrl, reconnection)?.cancel()
     }
     
     private fun updateRelayStatus(url: String, isConnected: Boolean, error: Throwable? = null) {
@@ -891,6 +893,7 @@ class NostrRelayManager private constructor() {
     private inner class RelayWebSocketListener(private val relayUrl: String) : WebSocketListener() {
         
         override fun onOpen(webSocket: WebSocket, response: Response) {
+            if (!isCurrent(relayUrl, webSocket)) return
             Log.d(TAG, "✅ Connected to Nostr relay: $relayUrl")
             updateRelayStatus(relayUrl, true)
             
@@ -921,12 +924,12 @@ class NostrRelayManager private constructor() {
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
             Log.d(TAG, "WebSocket closed for $relayUrl: $code $reason")
             val error = Exception("WebSocket closed: $code $reason")
-            handleDisconnection(relayUrl, error)
+            handleDisconnection(relayUrl, webSocket, error)
         }
         
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
             Log.e(TAG, "❌ WebSocket failure for $relayUrl: ${t.message}")
-            handleDisconnection(relayUrl, t)
+            handleDisconnection(relayUrl, webSocket, t)
         }
     }
 }
