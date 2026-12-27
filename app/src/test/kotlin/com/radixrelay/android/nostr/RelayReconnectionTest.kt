@@ -21,9 +21,11 @@ import java.net.UnknownHostException
 @OptIn(ExperimentalCoroutinesApi::class)
 class RelayReconnectionTest {
     private class FakeSocket(private val request: Request, private val listener: WebSocketListener) : WebSocket {
+        val sentText = mutableListOf<String>()
+
         override fun request() = request
         override fun queueSize() = 0L
-        override fun send(text: String) = true
+        override fun send(text: String) = sentText.add(text)
         override fun send(bytes: ByteString) = true
         override fun close(code: Int, reason: String?) = true
         override fun cancel() = Unit
@@ -33,6 +35,8 @@ class RelayReconnectionTest {
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(101).message("").build()
         )
 
+        fun accept(event: NostrEvent) = listener.onMessage(this, """["OK","${event.id}",true,""]""")
+        fun timesSent(event: NostrEvent) = sentText.count { event.id in it }
         fun finishClosing() = listener.onClosed(this, 1000, "")
         fun fail(error: Throwable) = listener.onFailure(this, error, null)
     }
@@ -144,7 +148,42 @@ class RelayReconnectionTest {
         assertEquals(1, sockets.size)
     }
 
+    @Test
+    fun `event sent on a dead connection is sent again on the next one`() = runTest {
+        val relays = connectedRelayManager()
+        relays.sendEvent(event)
+        runCurrent()
+        assertEquals(1, sockets.last().timesSent(event))
+
+        relays.onNetworkChanged()
+        runCurrent()
+        sockets.last().open()
+
+        assertEquals(2, sockets.size)
+        assertEquals(1, sockets.last().timesSent(event))
+    }
+
+    @Test
+    fun `accepted event is not sent to the same relay again`() = runTest {
+        val relays = connectedRelayManager()
+        relays.sendEvent(event)
+        runCurrent()
+        sockets.last().accept(event)
+
+        relays.onNetworkChanged()
+        runCurrent()
+        sockets.last().open()
+
+        assertEquals(2, sockets.size)
+        assertEquals(0, sockets.last().timesSent(event))
+    }
+
     private companion object {
+        val event = NostrEvent(
+            id = "e".repeat(64), pubkey = "a".repeat(64), createdAt = 1, kind = NostrKind.GIFT_WRAP,
+            tags = emptyList(), content = "", sig = "b".repeat(128)
+        )
+
         const val LONGEST_RETRY_DELAY_MS = 300_000L
     }
 }

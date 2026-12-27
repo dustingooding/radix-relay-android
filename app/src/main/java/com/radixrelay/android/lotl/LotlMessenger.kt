@@ -17,7 +17,10 @@ interface LotlEnvironment {
     /** Whether [publish] can reach a relay now */
     fun isConnected(): Boolean
 
-    /** Call [LotlMessenger.onAccepted] when a relay has stored the event */
+    /**
+     * Sends the event on every connection until a relay accepts it. Then call
+     * [LotlMessenger.onAccepted].
+     */
     fun publish(event: NostrEvent)
 
     /** Replaces the authors whose prekey bundles are delivered to [LotlMessenger.onBundle] */
@@ -65,7 +68,7 @@ class LotlMessenger(
     private val queue = OutgoingQueue(secrets)
     private val directory = BundleDirectory()
 
-    /** Events that the relays already have to deliver, so that reconnecting does not repeat them */
+    /** Events that the environment sends again by itself until a relay accepts them */
     private val publishedSinceStart = mutableSetOf<String>()
 
     /** Fingerprints of everyone whose bundle we have seen */
