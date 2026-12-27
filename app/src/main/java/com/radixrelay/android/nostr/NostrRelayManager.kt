@@ -133,7 +133,10 @@ class NostrRelayManager internal constructor(
     private val eventDeduplicator = NostrEventDeduplicator.getInstance()
     
     // Message queue for reliability
-    private val messageQueue = mutableListOf<Pair<NostrEvent, List<String>>>()
+    private class PendingEvent(val event: NostrEvent, val unansweredRelays: MutableSet<String>)
+
+    /** Events are sent again on every connection until the relay accepts them */
+    private val messageQueue = mutableListOf<PendingEvent>()
     private val messageQueueLock = Any()
     
     // Subscription validation timer
@@ -316,7 +319,7 @@ class NostrRelayManager internal constructor(
         
         // Add to queue for reliability
         synchronized(messageQueueLock) {
-            messageQueue.add(Pair(event, targetRelays))
+            messageQueue.add(PendingEvent(event, targetRelays.toMutableSet()))
         }
         
         // Attempt immediate send
@@ -519,7 +522,7 @@ class NostrRelayManager internal constructor(
     }
     
     /**
-     * Forget sent and unsent events, which are otherwise sent again on every reconnection.
+     * Forget events without an answer, which are otherwise sent again on every reconnection.
      * After a panic wipe that would connect the old identity to the new one.
      */
     fun clearQueuedEvents() {
@@ -765,6 +768,7 @@ class NostrRelayManager internal constructor(
                 is NostrResponse.Ok -> {
                     val wasGiftWrap = pendingGiftWrapIDs.remove(response.eventId)
                     if (response.accepted) {
+                        stopSending(response.eventId, relayUrl)
                         _acceptedEvents.tryEmit(response.eventId)
                         Log.d(TAG, "✅ Event accepted id=${response.eventId.take(16)}... by relay: $relayUrl")
                     } else {
@@ -786,6 +790,11 @@ class NostrRelayManager internal constructor(
         }
     }
     
+    private fun stopSending(eventId: String, relayUrl: String) = synchronized(messageQueueLock) {
+        messageQueue.filter { it.event.id == eventId }.forEach { it.unansweredRelays.remove(relayUrl) }
+        messageQueue.removeAll { it.unansweredRelays.isEmpty() }
+    }
+
     private fun isCurrent(relayUrl: String, webSocket: WebSocket): Boolean =
         synchronized(connectionLock) { connections[relayUrl] === webSocket }
 
@@ -902,13 +911,9 @@ class NostrRelayManager internal constructor(
             
             // Process any queued messages for this relay
             synchronized(messageQueueLock) {
-                val iterator = messageQueue.iterator()
-                while (iterator.hasNext()) {
-                    val (event, targetRelays) = iterator.next()
-                    if (relayUrl in targetRelays) {
-                        sendToRelay(event, webSocket, relayUrl)
-                    }
-                }
+                messageQueue
+                    .filter { relayUrl in it.unansweredRelays }
+                    .forEach { sendToRelay(it.event, webSocket, relayUrl) }
             }
             _connectedRelays.tryEmit(relayUrl)
         }
