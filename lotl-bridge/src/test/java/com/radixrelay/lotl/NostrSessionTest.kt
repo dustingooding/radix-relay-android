@@ -105,6 +105,31 @@ class NostrSessionTest {
     }
 
     @Test
+    fun `bundle reveals its owner's fingerprint without adding a contact`() {
+        val alice = openPeer("alice")
+        val bob = openPeer("bob")
+        val bundle = bob.generateNostrBundle(nostr).payload
+
+        assertEquals(bob.getFingerprint(), alice.fingerprintFromNostrBundle(bundle, nostr))
+
+        assertTrue(alice.listContacts().isEmpty())
+        assertThrows(LotlException::class.java) {
+            alice.fingerprintFromNostrBundle(byteArrayOf(1, 2, 3), nostr)
+        }
+    }
+
+    @Test
+    fun `contact added from a bundle has a proven key but no session`() {
+        val alice = openPeer("alice")
+        val bob = openPeer("bob")
+
+        val fingerprint = alice.addContactFromNostrBundle(bob.generateNostrBundle(nostr).payload, null, nostr)
+
+        assertEquals(bob.nostrPublicKey(nostr), alice.getPeerNostrPubkey(fingerprint))
+        assertFalse(alice.hasSession(fingerprint))
+    }
+
+    @Test
     fun `signed event carries the lotl key and the given tags`() {
         val alice = openPeer("alice")
 

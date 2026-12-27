@@ -113,6 +113,12 @@ interface Lotl {
   NostrBundleInfo generate_nostr_bundle(NostrConfig config);
 
   [Throws=LotlError]
+  string fingerprint_from_nostr_bundle(bytes bundle, NostrConfig config);
+
+  [Throws=LotlError]
+  string add_contact_from_nostr_bundle(bytes bundle, string? alias, NostrConfig config);
+
+  [Throws=LotlError]
   string process_nostr_bundle(bytes bundle, string? alias, NostrConfig config);
 
   [Throws=LotlError]
