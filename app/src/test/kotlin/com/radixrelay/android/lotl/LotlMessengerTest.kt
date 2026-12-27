@@ -46,6 +46,18 @@ class LotlMessengerTest {
 
         fun bundle() = published.last { it.kind == NostrKind.APP_DATA }
 
+        /** Signs the current bundle again, as if a different release had published it */
+        fun bundleFromVersion(version: String?): NostrEvent {
+            val tags = bundle().tags.filter { it[0] != "radix_version" } +
+                listOfNotNull(version?.let { listOf("radix_version", it) })
+            val json = LotlDatabase(folder.root.resolve("$name.db"), secrets).open().use {
+                it.signNostrEvent(
+                    NostrKind.APP_DATA.toUShort(), tags, bundle().content, RadixProtocol.NOSTR_CONFIG
+                )
+            }
+            return NostrEvent.fromJsonString(json)!!
+        }
+
         fun messages() = published.filter { it.kind == NostrKind.GIFT_WRAP }
 
         fun takeMessages() = messages().also { published -= it.toSet() }
@@ -279,9 +291,26 @@ class LotlMessengerTest {
         assertEquals(listOf("d", "radix_prekey_bundle_v1"), bundle.tags[0])
         assertEquals("rdx", bundle.tags[1][0])
         assertTrue(bundle.tags[1][1].startsWith("RDX:"))
-        assertEquals(listOf("radix_version", "0.5.0"), bundle.tags[2])
+        assertEquals(listOf("radix_version", "0.6.0"), bundle.tags[2])
         assertEquals("bundle_timestamp", bundle.tags[3][0])
         assertTrue(bundle.isValidSignature())
+    }
+
+    @Test
+    fun `bundle from a release that cannot read our messages is ignored`() {
+        val alice = device("alice", 'a')
+        val bob = device("bob", 'b')
+        assertTrue(alice.isIntroducedBy(bob))
+        alice.send(bob, "hello")
+
+        listOf("0.5.0", "0.5.99", "nonsense", "", null).forEach {
+            alice.messenger.onBundle(bob.bundleFromVersion(it))
+        }
+        assertTrue(alice.messages().isEmpty())
+        assertEquals(listOf(bob.messenger.publicKey), alice.watchedAuthors)
+
+        alice.messenger.onBundle(bob.bundleFromVersion("0.10.0"))
+        assertEquals("packet:hello", bob.receiveFrom(alice).single().text)
     }
 
     @Test
