@@ -33,7 +33,10 @@ import java.util.concurrent.atomic.AtomicLong
  *
  * Based on the original TorManager implementation.
  */
-class ArtiTorManager private constructor() {
+class ArtiTorManager internal constructor(
+    private val appScope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
+    private val resetConnections: () -> Unit = ::resetNetworkConnections
+) {
     enum class TorState {
         OFF,
         STARTING,
@@ -67,9 +70,22 @@ class ArtiTorManager private constructor() {
                 INSTANCE ?: ArtiTorManager().also { INSTANCE = it }
             }
         }
-    }
 
-    private val appScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        /**
+         * Reset network connections after Tor state changes.
+         * Rebuilds OkHttp clients and reconnects Nostr relays.
+         */
+        private fun resetNetworkConnections() {
+            try {
+                OkHttpProvider.reset()
+            } catch (_: Throwable) {
+            }
+            try {
+                com.radixrelay.android.nostr.NostrRelayManager.shared.resetAllConnections()
+            } catch (_: Throwable) {
+            }
+        }
+    }
 
     @Volatile
     private var initialized = false
@@ -154,10 +170,7 @@ class ArtiTorManager private constructor() {
                 } catch (_: Throwable) {
                 }  // Only reset OkHttp during init
             }
-            appScope.launch {
-                applyMode(application, savedMode)
-            }
-
+            // Starts with the saved mode
             appScope.launch {
                 TorPreferenceManager.modeFlow.collect { mode ->
                     applyMode(application, mode)
@@ -174,13 +187,8 @@ class ArtiTorManager private constructor() {
                 desiredMode = mode
                 lastMode = mode
                 val s = _statusFlow.value
-                if (mode == s.mode && mode != TorMode.OFF &&
-                    (lifecycleState == LifecycleState.STARTING || lifecycleState == LifecycleState.RUNNING)
-                ) {
-                    Log.i(
-                        TAG,
-                        "applyMode: already in progress/running mode=$mode, state=$lifecycleState; skip"
-                    )
+                if (mode == s.mode && isApplied(mode)) {
+                    Log.i(TAG, "applyMode: already applied mode=$mode, state=$lifecycleState; skip")
                     return
                 }
                 when (mode) {
@@ -205,7 +213,7 @@ class ArtiTorManager private constructor() {
                         currentSocksPort = DEFAULT_SOCKS_PORT
                         bindRetryAttempts = 0
                         lifecycleState = LifecycleState.STOPPED
-                        resetNetworkConnections()
+                        resetConnections()
                     }
 
                     TorMode.ON -> {
@@ -221,15 +229,18 @@ class ArtiTorManager private constructor() {
                             bootstrapPercent = 0,
                             state = TorState.STARTING
                         )
-                        socksAddr = InetSocketAddress("127.0.0.1", currentSocksPort)
-                        resetNetworkConnections()
+                        val proxy = InetSocketAddress("127.0.0.1", currentSocksPort)
+                        if (socksAddr != proxy) {
+                            socksAddr = proxy
+                            resetConnections()
+                        }
                         startArti(application, useDelay = false)
                         appScope.launch {
                             waitUntilBootstrapped()
                             if (_statusFlow.value.running && desiredMode == TorMode.ON) {
                                 socksAddr = InetSocketAddress("127.0.0.1", currentSocksPort)
                                 Log.i(TAG, "Tor ON: proxy set to ${socksAddr}")
-                                resetNetworkConnections()
+                                resetConnections()
                             }
                         }
                     }
@@ -238,6 +249,11 @@ class ArtiTorManager private constructor() {
                 Log.e(TAG, "Failed to apply Arti mode: ${e.message}")
             }
         }
+    }
+
+    private fun isApplied(mode: TorMode): Boolean = when (mode) {
+        TorMode.ON -> lifecycleState == LifecycleState.STARTING || lifecycleState == LifecycleState.RUNNING
+        TorMode.OFF -> lifecycleState == LifecycleState.STOPPED && socksAddr == null
     }
 
     private suspend fun startArti(application: Application, useDelay: Boolean = false) {
@@ -280,7 +296,7 @@ class ArtiTorManager private constructor() {
                     "Port bind failed (attempt $bindRetryAttempts/$MAX_RETRY_ATTEMPTS), retrying with port $currentSocksPort"
                 )
                 socksAddr = InetSocketAddress("127.0.0.1", currentSocksPort)
-                resetNetworkConnections()
+                resetConnections()
                 startArti(application, useDelay = false)
             } else if (isBindError) {
                 Log.e(TAG, "Max bind retry attempts reached ($MAX_RETRY_ATTEMPTS), giving up")
@@ -305,21 +321,6 @@ class ArtiTorManager private constructor() {
                 message.contains("port") && message.contains("use") ||
                 message.contains("permission denied") && message.contains("port") ||
                 message.contains("could not bind")
-    }
-
-    /**
-     * Reset network connections after Tor state changes.
-     * Rebuilds OkHttp clients and reconnects Nostr relays.
-     */
-    private fun resetNetworkConnections() {
-        try {
-            OkHttpProvider.reset()
-        } catch (_: Throwable) {
-        }
-        try {
-            com.radixrelay.android.nostr.NostrRelayManager.shared.resetAllConnections()
-        } catch (_: Throwable) {
-        }
     }
 
     private fun stopArtiInternal() {
