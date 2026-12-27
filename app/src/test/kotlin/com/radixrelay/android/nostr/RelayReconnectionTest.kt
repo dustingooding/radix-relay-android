@@ -285,6 +285,50 @@ class RelayReconnectionTest {
     }
 
     @Test
+    fun `event sent while the connection opens goes out once`() = runTest {
+        val relays = relayManager()
+        relays.connect()
+        runCurrent()
+
+        relays.sendEvent(event)
+        runCurrent()
+        sockets.last().open()
+        runCurrent()
+
+        assertEquals(1, sockets.last().timesSent(event))
+    }
+
+    @Test
+    fun `event sent just as the connection opens goes out once`() = runTest {
+        val relays = relayManager()
+        relays.connect()
+        runCurrent()
+
+        relays.sendEvent(event)
+        sockets.last().open()
+        runCurrent()
+
+        assertEquals(1, sockets.last().timesSent(event))
+    }
+
+    @Test
+    fun `event sent while the connection opens is kept when it fails`() = runTest {
+        val relays = relayManager()
+        relays.connect()
+        runCurrent()
+        relays.sendEvent(event)
+        runCurrent()
+
+        sockets.last().fail(IOException("connection lost"))
+        waitForRetry()
+        sockets.last().open()
+        runCurrent()
+
+        assertEquals(2, sockets.size)
+        assertEquals(1, sockets.last().timesSent(event))
+    }
+
+    @Test
     fun `accepted event is not sent to the same relay again`() = runTest {
         val relays = connectedRelayManager()
         relays.sendEvent(event)
