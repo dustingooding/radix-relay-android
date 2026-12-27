@@ -93,7 +93,6 @@ object AppConstants {
         const val INITIAL_BACKOFF_INTERVAL_MS: Long = 1_000L
         const val MAX_BACKOFF_INTERVAL_MS: Long = 300_000L
         const val BACKOFF_MULTIPLIER: Double = 2.0
-        const val MAX_RECONNECT_ATTEMPTS: Int = 10
 
         // Transport
         const val READ_ACK_INTERVAL_MS: Long = 350L
