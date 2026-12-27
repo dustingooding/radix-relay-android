@@ -382,6 +382,9 @@ class PrivateChatManager(
      * Uses same lexicographical logic as MessageHandler.handleNoiseIdentityAnnouncement
      */
     private fun establishNoiseSessionIfNeeded(peerID: String, meshService: BluetoothMeshService) {
+        // Relay contacts are not mesh peers, and some have no Noise key at all
+        if (peerID.startsWith("nostr_")) return
+
         if (noiseSessionDelegate.hasEstablishedSession(peerID)) {
             Log.d(TAG, "Noise session already established with $peerID")
             return

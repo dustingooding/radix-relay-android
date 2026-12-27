@@ -1,10 +1,12 @@
 package com.radixrelay.android.ui
 
 import android.app.Application
+import com.radixrelay.android.mesh.BluetoothMeshService
 import com.radixrelay.android.model.BitchatMessage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -16,14 +18,26 @@ import java.util.Date
 @Config(application = Application::class)
 class PrivateChatManagerTest {
     private val state = ChatState(CoroutineScope(Dispatchers.Unconfined))
+    private val handshakes = mutableListOf<String>()
     private val noSessions = object : NoiseSessionDelegate {
         override fun hasEstablishedSession(peerID: String) = false
-        override fun initiateHandshake(peerID: String) = Unit
+        override fun initiateHandshake(peerID: String) { handshakes += peerID }
         override fun getMyPeerID() = "0000000000000000"
     }
     private val manager = PrivateChatManager(
         state, MessageManager(state), DataManager(RuntimeEnvironment.getApplication()), noSessions
     )
+
+    @Test
+    fun `chat with a relay contact opens without a mesh handshake`() {
+        val mesh = BluetoothMeshService(RuntimeEnvironment.getApplication())
+        val contact = "nostr_0123456789abcdef"
+
+        assertTrue(manager.startPrivateChat(contact, mesh))
+
+        assertEquals(contact, state.getSelectedPrivateChatPeerValue())
+        assertEquals(emptyList<String>(), handshakes)
+    }
 
     @Test
     fun `opening a chat leaves other people's conversations alone`() {
