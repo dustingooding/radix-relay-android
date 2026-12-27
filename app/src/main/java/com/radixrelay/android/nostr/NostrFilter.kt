@@ -44,9 +44,9 @@ data class NostrFilter(
         }
 
         /**
-         * Create filter for the current prekey bundles of specific authors
+         * Create filter for current prekey bundles, from everyone unless authors are given
          */
-        fun preKeyBundlesFrom(authors: List<String>, bundleTag: String): NostrFilter {
+        fun preKeyBundles(bundleTag: String, authors: List<String>? = null): NostrFilter {
             return NostrFilter(
                 kinds = listOf(NostrKind.APP_DATA),
                 authors = authors,

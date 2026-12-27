@@ -92,15 +92,15 @@ class NostrDirectMessageHandler(
 
         val convKey = registerConversation(senderPubkey)
         val senderNickname = favoriteWithPubkey(senderPubkey)?.peerNickname
-            ?: receipt.fingerprint.take(12)
+            ?: receipt.contact.displayName
         repo.cacheNickname(senderPubkey, senderNickname)
         val sentAt = Date(receipt.sentAtMs)
 
-        if (!receipt.text.startsWith(PACKET_PREFIX)) {
+        val payload = receipt.text.takeIf { it.startsWith(PACKET_PREFIX) }?.let(::decodePacket)
+        if (payload == null) {
             showPrivateMessage(eventID, receipt.text, convKey, senderNickname, sentAt)
             return
         }
-        val payload = decodePacket(receipt.text) ?: return
         if (payload.type == NoisePayloadType.PRIVATE_MESSAGE) {
             val content = PrivateMessagePacket.decode(payload.data)?.content ?: return
             if (updateFavorite(content, senderPubkey)) return
@@ -134,6 +134,14 @@ class NostrDirectMessageHandler(
         }
     }
 
+    private suspend fun showNotice(contactPubkey: String, text: String) = showPrivateMessage(
+        id = java.util.UUID.randomUUID().toString(),
+        content = text,
+        convKey = registerConversation(contactPubkey),
+        senderNickname = "system",
+        timestamp = Date()
+    )
+
     /**
      * Refuses NIP-17 messages from contacts who write to us over lotl. Anyone can forge the sender
      * of a NIP-17 message in the iOS app's style, and a real contact has no reason to go back.
@@ -141,12 +149,9 @@ class NostrDirectMessageHandler(
     private suspend fun refuseDowngrade(payload: NoisePayload, senderPubkey: String) {
         Log.w(TAG, "Refused a NIP-17 message in the name of a lotl contact")
         if (payload.type != NoisePayloadType.PRIVATE_MESSAGE || !reportedDowngrades.add(senderPubkey)) return
-        showPrivateMessage(
-            id = java.util.UUID.randomUUID().toString(),
-            content = "refused a message that claims to be from this contact but lacks their usual encryption.",
-            convKey = registerConversation(senderPubkey),
-            senderNickname = "system",
-            timestamp = Date()
+        showNotice(
+            senderPubkey,
+            "refused a message that claims to be from this contact but lacks their usual encryption."
         )
     }
 
@@ -172,6 +177,7 @@ class NostrDirectMessageHandler(
         }
     }
 
+    /** Lets the UI and [NostrTransport] find the sender again from the conversation key */
     private fun registerConversation(senderPubkey: String): String {
         val convKey = "nostr_${senderPubkey.take(16)}"
         repo.putNostrKeyMapping(convKey, senderPubkey)

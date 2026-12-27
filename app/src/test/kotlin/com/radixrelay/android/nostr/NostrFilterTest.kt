@@ -21,7 +21,7 @@ class NostrFilterTest {
     fun `bundle filter asks only for the given authors`() {
         assertEquals(
             """{"authors":["a","b"],"kinds":[30078],"#d":["tag"]}""",
-            json(NostrFilter.preKeyBundlesFrom(listOf("a", "b"), "tag"))
+            json(NostrFilter.preKeyBundles("tag", listOf("a", "b")))
         )
     }
 }

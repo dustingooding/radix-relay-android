@@ -449,4 +449,15 @@
     <item quantity="other">%d people</item>
   </plurals>
 
+
+  <!-- Radix Relay contacts, identified by an RDX fingerprint -->
+  <string name="lotl_contacts">Radix Relay contacts</string>
+  <string name="lotl_contacts_empty">No contacts yet</string>
+  <string name="lotl_add_contact">Add contact</string>
+  <string name="lotl_your_fingerprint">Your fingerprint</string>
+  <string name="lotl_their_fingerprint">Their fingerprint</string>
+  <string name="lotl_nickname">Nickname (optional)</string>
+  <string name="lotl_compare_fingerprints">Compare the whole fingerprint with your contact before you chat.</string>
+  <string name="lotl_searching">Searching relays…</string>
+  <string name="lotl_start_chat">Start chat</string>
 </resources>

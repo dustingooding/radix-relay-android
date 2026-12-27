@@ -172,6 +172,8 @@ fun MeshPeerListSheet(
                             }
                         }
                     }
+
+                    item(key = "lotl_contacts") { LotlContactsSection(viewModel) }
                 }
 
                 // TopBar (animated)
@@ -773,8 +775,13 @@ fun PrivateChatSheet(
 
     // Compute display name and title text reactively
     val displayName = peerNicknames[peerID] ?: peerID.take(12)
-    val titleText = remember(peerID, peerNicknames) {
-        if (isNostrPeer) {
+    val lotlContacts by viewModel.lotlContacts.collectAsStateWithLifecycle()
+    val lotlContact = remember(peerID, lotlContacts) { viewModel.findLotlContact(peerID) }
+    val isFingerprintContact = lotlContact != null && !lotlContact.understandsPackets
+    val titleText = remember(peerID, peerNicknames, lotlContact) {
+        if (lotlContact != null && isFingerprintContact) {
+            lotlContact.displayName
+        } else if (isNostrPeer) {
             val gh = GeohashConversationRegistry.get(peerID) ?: "geohash"
             val fullPubkey = GeohashAliasRegistry.get(peerID) ?: ""
             val name = if (fullPubkey.isNotEmpty()) {
@@ -884,7 +891,7 @@ fun PrivateChatSheet(
                         currentChannel = null,
                         nickname = nickname,
                         colorScheme = colorScheme,
-                        showMediaButtons = true
+                        showMediaButtons = !isFingerprintContact
                     )
                 }
 
@@ -972,16 +979,19 @@ fun PrivateChatSheet(
                                 }
                             }
 
-                            IconButton(
-                                onClick = { viewModel.toggleFavorite(peerID) },
-                                modifier = Modifier.size(28.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (isFavorite) Icons.Filled.Star else Icons.Outlined.Star,
-                                    contentDescription = if (isFavorite) stringResource(R.string.cd_remove_favorite) else stringResource(R.string.cd_add_favorite),
-                                    modifier = Modifier.size(16.dp),
-                                    tint = if (isFavorite) Color(0xFFFFD700) else colorScheme.onSurface.copy(alpha = 0.6f)
-                                )
+                            // Favorites are identified by a mesh key, which these contacts lack
+                            if (!isFingerprintContact) {
+                                IconButton(
+                                    onClick = { viewModel.toggleFavorite(peerID) },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isFavorite) Icons.Filled.Star else Icons.Outlined.Star,
+                                        contentDescription = if (isFavorite) stringResource(R.string.cd_remove_favorite) else stringResource(R.string.cd_add_favorite),
+                                        modifier = Modifier.size(16.dp),
+                                        tint = if (isFavorite) Color(0xFFFFD700) else colorScheme.onSurface.copy(alpha = 0.6f)
+                                    )
+                                }
                             }
                         }
                     }

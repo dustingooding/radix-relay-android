@@ -22,6 +22,13 @@ object RadixProtocol {
         return difference >= 0
     }
 
+    /** Accepts a fingerprint as people type or paste it, or returns null if it is not a whole one */
+    fun parseFingerprint(input: String): String? {
+        val hex = input.trim().lowercase().removePrefix(FINGERPRINT_PREFIX.lowercase())
+        return if (FINGERPRINT_PATTERN.matches(hex)) FINGERPRINT_PREFIX + hex else null
+    }
+
+    private val FINGERPRINT_PATTERN = Regex("[0-9a-f]{64}")
     private val VERSION_PATTERN = Regex("""(\d+)\.(\d+)\.(\d+)""")
 
     val NOSTR_CONFIG = NostrConfig(
