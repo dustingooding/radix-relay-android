@@ -154,7 +154,7 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
 
     /**
      * Waits for a burst of messages to finish. Relays keep only one of several bundles published
-     * within a second, and it might hold a key that was already used.
+     * within a second, and it might not be the newest.
      */
     override fun onBundleStale() {
         republishJob?.cancel()
@@ -225,7 +225,9 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
         private const val BUNDLES_SUBSCRIPTION = "lotl-bundles"
         private const val DIRECTORY_SUBSCRIPTION = "lotl-directory"
         private const val REPUBLISH_DELAY_MS = 3_000L
-        private const val MAINTENANCE_INTERVAL_MS = 24 * 60 * 60 * 1000L
+
+        /** Keys need care once a day, but this timer stops while the device sleeps */
+        private const val MAINTENANCE_INTERVAL_MS = 60 * 60 * 1000L
 
         @Volatile
         private var instance: LotlService? = null
