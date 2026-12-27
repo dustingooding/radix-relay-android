@@ -141,9 +141,12 @@ class NostrRelayManager internal constructor(
     private val eventDeduplicator = NostrEventDeduplicator.getInstance()
     
     // Message queue for reliability
-    private class PendingEvent(val event: NostrEvent, val unansweredRelays: MutableSet<String>)
+    private class PendingEvent(val event: NostrEvent, relayUrls: List<String>) {
+        /** Relays that have not accepted the event, with the connection that it was last sent on */
+        val unansweredRelays: MutableMap<String, WebSocket?> = relayUrls.associateWith { null }.toMutableMap()
+    }
 
-    /** Events are sent again on every connection until the relay accepts them */
+    /** Events are sent once on every connection until the relay accepts them */
     private val messageQueue = mutableListOf<PendingEvent>()
     private val messageQueueLock = Any()
     
@@ -334,17 +337,12 @@ class NostrRelayManager internal constructor(
         
         // Add to queue for reliability
         synchronized(messageQueueLock) {
-            messageQueue.add(PendingEvent(event, targetRelays.toMutableSet()))
+            messageQueue.add(PendingEvent(event, targetRelays))
         }
         
         // Attempt immediate send
         scope.launch {
-            targetRelays.forEach { relayUrl ->
-                val webSocket = connections[relayUrl]
-                if (webSocket != null) {
-                    sendToRelay(event, webSocket, relayUrl)
-                }
-            }
+            targetRelays.forEach { sendPendingEvents(it) }
         }
     }
     
@@ -710,7 +708,17 @@ class NostrRelayManager internal constructor(
         }
     }
     
-    private fun sendToRelay(event: NostrEvent, webSocket: WebSocket, relayUrl: String) {
+    /** A connection that is still opening keeps the events until it is open, or loses them if it fails */
+    private fun sendPendingEvents(relayUrl: String) = synchronized(messageQueueLock) {
+        val webSocket = connections[relayUrl] ?: return
+        messageQueue
+            .filter { relayUrl in it.unansweredRelays && it.unansweredRelays[relayUrl] !== webSocket }
+            .filter { sendToRelay(it.event, webSocket, relayUrl) }
+            .forEach { it.unansweredRelays[relayUrl] = webSocket }
+    }
+
+    /** Returns whether the connection has taken the event, which does not mean that it arrives */
+    private fun sendToRelay(event: NostrEvent, webSocket: WebSocket, relayUrl: String): Boolean {
         try {
             val request = NostrRequest.Event(event)
             val message = gson.toJson(request, NostrRequest::class.java)
@@ -726,8 +734,10 @@ class NostrRelayManager internal constructor(
             } else {
                 Log.e(TAG, "❌ Failed to send event to $relayUrl: WebSocket send failed")
             }
+            return success
         } catch (e: Exception) {
             Log.e(TAG, "❌ Failed to send event to $relayUrl: ${e.message}")
+            return false
         }
     }
     
@@ -940,11 +950,7 @@ class NostrRelayManager internal constructor(
             restoreSubscriptionsForRelay(relayUrl, webSocket)
             
             // Process any queued messages for this relay
-            synchronized(messageQueueLock) {
-                messageQueue
-                    .filter { relayUrl in it.unansweredRelays }
-                    .forEach { sendToRelay(it.event, webSocket, relayUrl) }
-            }
+            sendPendingEvents(relayUrl)
             _connectedRelays.tryEmit(relayUrl)
         }
         
