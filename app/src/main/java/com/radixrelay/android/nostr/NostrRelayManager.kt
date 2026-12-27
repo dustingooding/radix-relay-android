@@ -18,6 +18,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.random.Random
 
 /**
  * Manages WebSocket connections to Nostr relays
@@ -26,7 +27,10 @@ import kotlin.math.pow
 class NostrRelayManager internal constructor(
     /** Called for every connection, because the client depends on the Tor setting */
     private val webSocketFactory: () -> WebSocket.Factory = OkHttpProvider::webSocketClient,
-    private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
+    private val random: Random = Random.Default,
+    /** Any steadily growing time, because only differences matter */
+    private val clockMs: () -> Long = { TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) }
 ) {
     
     companion object {
@@ -54,6 +58,7 @@ class NostrRelayManager internal constructor(
         private const val INITIAL_BACKOFF_INTERVAL = com.radixrelay.android.util.AppConstants.Nostr.INITIAL_BACKOFF_INTERVAL_MS  // 1 second
         private const val MAX_BACKOFF_INTERVAL = com.radixrelay.android.util.AppConstants.Nostr.MAX_BACKOFF_INTERVAL_MS    // 5 minutes
         private const val BACKOFF_MULTIPLIER = com.radixrelay.android.util.AppConstants.Nostr.BACKOFF_MULTIPLIER
+        private const val MAX_BACKOFF_JITTER = com.radixrelay.android.util.AppConstants.Nostr.MAX_BACKOFF_JITTER
         
         // Track gift-wraps we initiated for logging
         private val pendingGiftWrapIDs = ConcurrentHashMap.newKeySet<String>()
@@ -82,7 +87,10 @@ class NostrRelayManager internal constructor(
         var messagesReceived: Int = 0,
         var reconnectAttempts: Int = 0,
         var lastDisconnectedAt: Long? = null,
-        var nextReconnectTime: Long? = null
+        /** On the clock of the relay manager, which is not the time of day */
+        var nextReconnectTime: Long? = null,
+        /** The server answered the last attempt, but did not open a WebSocket */
+        var isRefusing: Boolean = false
     )
     
     // Published state
@@ -235,7 +243,7 @@ class NostrRelayManager internal constructor(
             relayUrls.forEach { relayUrl ->
                 launch {
                     if (!connections.containsKey(relayUrl)) {
-                        connectToRelay(relayUrl)
+                        connectUnlessRefused(relayUrl)
                     }
                 }
             }
@@ -273,7 +281,7 @@ class NostrRelayManager internal constructor(
         scope.launch {
             relaysList.forEach { relay ->
                 launch {
-                    connectToRelay(relay.url)
+                    connectUnlessRefused(relay.url)
                 }
             }
         }
@@ -468,13 +476,13 @@ class NostrRelayManager internal constructor(
     
     /**
      * Reset all relay connections
-     * This will automatically restore all subscriptions when reconnected
+     * This will automatically restore all subscriptions when reconnected.
+     * A relay that refuses us keeps its retry delay, because the reset does not change its answer.
      */
     fun resetAllConnections() {
         disconnect()
         
-        // Reset all relay states
-        relaysList.forEach { relay ->
+        relaysList.filterNot { it.isRefusing }.forEach { relay ->
             relay.reconnectAttempts = 0
             relay.nextReconnectTime = null
             relay.lastError = null
@@ -664,7 +672,21 @@ class NostrRelayManager internal constructor(
     
     // MARK: - Private Methods
     
-    private suspend fun connectToRelay(urlString: String) {
+    private fun connectUnlessRefused(relayUrl: String) {
+        val remainingDelay = relaysList.find { it.url == relayUrl && it.isRefusing }
+            ?.nextReconnectTime?.minus(clockMs()) ?: 0
+        if (remainingDelay > 0) reconnectAfter(remainingDelay, relayUrl) else connectToRelay(relayUrl)
+    }
+
+    private fun reconnectAfter(delayMs: Long, relayUrl: String) {
+        val reconnection = scope.launch {
+            delay(delayMs)
+            connectToRelay(relayUrl)
+        }
+        reconnectJobs.put(relayUrl, reconnection)?.cancel()
+    }
+
+    private fun connectToRelay(urlString: String) {
         // Listeners take the same lock, so they never see a socket that is not registered yet
         synchronized(connectionLock) {
             if (!connections.containsKey(urlString)) openConnection(urlString)
@@ -805,35 +827,35 @@ class NostrRelayManager internal constructor(
     private fun isCurrent(relayUrl: String, webSocket: WebSocket): Boolean =
         synchronized(connectionLock) { connections[relayUrl] === webSocket }
 
-    private fun handleDisconnection(relayUrl: String, webSocket: WebSocket, error: Throwable) {
+    private fun handleDisconnection(relayUrl: String, webSocket: WebSocket, error: Throwable, isRefusal: Boolean = false) {
         // A replaced socket may close long after its successor has connected
         val wasCurrent = synchronized(connectionLock) { connections.remove(relayUrl, webSocket) }
-        if (wasCurrent) scheduleReconnection(relayUrl, error)
+        if (wasCurrent) scheduleReconnection(relayUrl, error, isRefusal)
     }
 
-    private fun scheduleReconnection(relayUrl: String, error: Throwable) {
+    private fun scheduleReconnection(relayUrl: String, error: Throwable, isRefusal: Boolean = false) {
         // Subscriptions stay registered, so that they are restored on reconnection
         updateRelayStatus(relayUrl, false, error)
         
         val relay = relaysList.find { it.url == relayUrl } ?: return
         relay.reconnectAttempts++
+        relay.isRefusing = isRefusal
         
         // Calculate backoff interval
         val backoffInterval = min(
             INITIAL_BACKOFF_INTERVAL * BACKOFF_MULTIPLIER.pow(relay.reconnectAttempts - 1.0),
             MAX_BACKOFF_INTERVAL.toDouble()
-        ).toLong()
+        ).withJitter()
         
-        relay.nextReconnectTime = System.currentTimeMillis() + backoffInterval
+        relay.nextReconnectTime = clockMs() + backoffInterval
         
         Log.d(TAG, "Scheduling reconnection to $relayUrl in ${backoffInterval / 1000}s (attempt ${relay.reconnectAttempts})")
         
-        val reconnection = scope.launch {
-            delay(backoffInterval)
-            connectToRelay(relayUrl)
-        }
-        reconnectJobs.put(relayUrl, reconnection)?.cancel()
+        reconnectAfter(backoffInterval, relayUrl)
     }
+
+    /** Keeps clients that lost a relay at the same time from returning at the same time */
+    private fun Double.withJitter(): Long = (this * (1 + MAX_BACKOFF_JITTER * random.nextDouble())).toLong()
     
     private fun updateRelayStatus(url: String, isConnected: Boolean, error: Throwable? = null) {
         val relay = relaysList.find { it.url == url } ?: return
@@ -845,6 +867,7 @@ class NostrRelayManager internal constructor(
             relay.lastConnectedAt = System.currentTimeMillis()
             relay.reconnectAttempts = 0
             relay.nextReconnectTime = null
+            relay.isRefusing = false
         } else {
             relay.lastDisconnectedAt = System.currentTimeMillis()
         }
@@ -941,7 +964,7 @@ class NostrRelayManager internal constructor(
         
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
             Log.e(TAG, "❌ WebSocket failure for $relayUrl: ${t.message}")
-            handleDisconnection(relayUrl, webSocket, t)
+            handleDisconnection(relayUrl, webSocket, t, isRefusal = response != null)
         }
     }
 }
