@@ -373,17 +373,18 @@ class LotlMessengerTest {
     }
 
     @Test
-    fun `used one-time key makes the bundle stale`() {
+    fun `bundle stays published until its keys are rotated`() {
         val alice = device("alice", 'a')
         val bob = device("bob", 'b')
         assertEquals(IntroductionResult.LINKED, alice.meet(bob))
-        val before = bob.staleBundles
         alice.messenger.onBundle(bob.bundle())
+        val before = bob.staleBundles
 
         alice.send(bob, "hello")
-        bob.receiveFrom(alice)
+        assertEquals("packet:hello", bob.receiveFrom(alice).single().text)
+        bob.messenger.maintainKeys()
 
-        assertEquals(before + 1, bob.staleBundles)
+        assertEquals(before, bob.staleBundles)
     }
 
     @Test

@@ -55,7 +55,7 @@ class NostrSessionTest {
         assertArrayEquals("hello".toByteArray(), received.plaintext)
         assertEquals(alice.getFingerprint(), received.fingerprint)
         assertTrue(received.isNewContact)
-        assertTrue(received.preKeyConsumed)
+        assertFalse(received.preKeyConsumed)
         assertTrue(received.sentAtMs.toLong() in before..System.currentTimeMillis())
 
         val answer = alice.receive(bob.wrap(received.fingerprint, "hi"))
@@ -153,23 +153,20 @@ class NostrSessionTest {
         assertThrows(LotlException::class.java) { openPeer("alice", ByteArray(5)) }
     }
 
-    /** Documents a limit of lotl 0.3.0: a published bundle holds one one-time prekey */
     @Test
-    fun `second stranger to use a bundle is unreadable until the recipient writes to them`() {
+    fun `several strangers can use one published bundle`() {
         val alice = openPeer("alice")
-        val bob = openPeer("bob")
-        val carol = openPeer("carol")
+        val strangers = listOf(openPeer("bob"), openPeer("carol"))
         val aliceBundle = alice.generateNostrBundle(nostr).payload
-        val aliceFingerprint = bob.processNostrBundle(aliceBundle, null, nostr)
-        carol.processNostrBundle(aliceBundle, null, nostr)
-        alice.receive(bob.wrap(aliceFingerprint, "first"))
 
-        assertThrows(LotlException::class.java) {
-            alice.receive(carol.wrap(aliceFingerprint, "second"))
+        val firstMessages = strangers.map { it.wrap(it.processNostrBundle(aliceBundle, null, nostr), "hello") }
+
+        strangers.zip(firstMessages).forEach { (stranger, message) ->
+            val received = alice.receive(message)
+            assertArrayEquals("hello".toByteArray(), received.plaintext)
+            assertEquals(stranger.getFingerprint(), received.fingerprint)
+            val answer = stranger.receive(alice.wrap(received.fingerprint, "hi"))
+            assertArrayEquals("hi".toByteArray(), answer.plaintext)
         }
-
-        carol.receive(alice.wrap(alice.meet(carol), "hello carol"))
-        val retry = alice.receive(carol.wrap(aliceFingerprint, "second, again"))
-        assertArrayEquals("second, again".toByteArray(), retry.plaintext)
     }
 }

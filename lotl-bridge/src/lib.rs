@@ -105,7 +105,6 @@ impl From<NostrConfig> for lotl::integrations::nostr::NostrConfig {
 #[cfg(feature = "nostr")]
 pub struct NostrBundleInfo {
     pub payload: Vec<u8>,
-    pub pre_key_id: u32,
     pub signed_pre_key_id: u32,
     pub kyber_pre_key_id: u32,
 }
@@ -115,7 +114,6 @@ impl From<lotl::NostrBundleInfo> for NostrBundleInfo {
     fn from(bundle: lotl::NostrBundleInfo) -> Self {
         NostrBundleInfo {
             payload: bundle.bytes,
-            pre_key_id: bundle.pre_key_id,
             signed_pre_key_id: bundle.signed_pre_key_id,
             kyber_pre_key_id: bundle.kyber_pre_key_id,
         }

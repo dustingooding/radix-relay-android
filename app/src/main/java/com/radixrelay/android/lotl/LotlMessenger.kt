@@ -19,7 +19,7 @@ interface LotlEnvironment {
     /** Replaces the authors whose prekey bundles are delivered to [LotlMessenger.onBundle] */
     fun watchBundles(authors: List<String>)
 
-    /** The published bundle holds a used key, so [LotlMessenger.publishBundle] should run soon */
+    /** The published bundle holds an old or used key, so [LotlMessenger.publishBundle] should run soon */
     fun onBundleStale()
 
     /** The message was encrypted and handed to the relays */
@@ -129,9 +129,7 @@ class LotlMessenger(
     @Synchronized
     fun maintainKeys() {
         val result = lotl?.performKeyMaintenance() ?: return
-        val hasNewKeys = result.signedPreKeyRotated || result.kyberPreKeyRotated ||
-            result.preKeysGenerated > 0u
-        if (hasNewKeys) environment.onBundleStale()
+        if (result.signedPreKeyRotated || result.kyberPreKeyRotated) environment.onBundleStale()
     }
 
     // MARK: - Contacts

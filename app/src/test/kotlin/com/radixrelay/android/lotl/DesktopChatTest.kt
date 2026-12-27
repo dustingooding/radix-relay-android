@@ -139,6 +139,20 @@ class DesktopChatTest {
     }
 
     @Test
+    fun `two desktop users start chats from the same phone bundle`() {
+        val phone = Phone()
+        val desktops = listOf(Desktop("first"), Desktop("second"))
+        val bundle = phone.bundle()
+
+        val messages = desktops.map { it.write(it.trust(bundle), "hi from ${it.fingerprint}") }
+
+        assertEquals(
+            desktops.map { "hi from ${it.fingerprint}" },
+            messages.map { phone.receive(it).text }
+        )
+    }
+
+    @Test
     fun `chat with a desktop user continues after a restart`() {
         val phone = Phone()
         val desktop = Desktop("desktop")
