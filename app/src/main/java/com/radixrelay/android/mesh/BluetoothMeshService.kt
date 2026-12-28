@@ -916,25 +916,7 @@ class BluetoothMeshService(private val context: Context) {
         serviceScope.launch {
             Log.d(TAG, "📖 Sending read receipt for message $messageID to $recipientPeerID")
 
-            // Route geohash read receipts via MessageRouter instead of here
-            val geo = runCatching { com.radixrelay.android.services.MessageRouter.tryGetInstance() }.getOrNull()
-            val isGeoAlias = try {
-                val map = com.radixrelay.android.nostr.GeohashAliasRegistry.snapshot()
-                map.containsKey(recipientPeerID)
-            } catch (_: Exception) { false }
-            if (isGeoAlias && geo != null) {
-                geo.sendReadReceipt(com.radixrelay.android.model.ReadReceipt(messageID), recipientPeerID)
-                return@launch
-            }
-
             try {
-                // Avoid duplicate read receipts: check persistent store first
-                val seenStore = try { com.radixrelay.android.services.SeenMessageStore.getInstance(context.applicationContext) } catch (_: Exception) { null }
-                if (seenStore?.hasRead(messageID) == true) {
-                    Log.d(TAG, "Skipping read receipt for $messageID - already marked read")
-                    return@launch
-                }
-
                 // Create read receipt payload using NoisePayloadType exactly like iOS
                 val readReceiptPayload = com.radixrelay.android.model.NoisePayload(
                     type = com.radixrelay.android.model.NoisePayloadType.READ_RECEIPT,
@@ -962,7 +944,9 @@ class BluetoothMeshService(private val context: Context) {
                 Log.d(TAG, "📤 Sent read receipt to $recipientPeerID for message $messageID")
 
                 // Persist as read after successful send
-                try { seenStore?.markRead(messageID) } catch (_: Exception) { }
+                try {
+                    com.radixrelay.android.services.SeenMessageStore.getInstance(context.applicationContext).markRead(messageID)
+                } catch (_: Exception) { }
 
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to send read receipt to $recipientPeerID: ${e.message}")

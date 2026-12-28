@@ -50,7 +50,7 @@ class PrivateMessageInboxTest {
         )
         inbox = PrivateMessageInbox(
             state,
-            PrivateChatManager(state, messageManager, DataManager(application), sessions),
+            PrivateChatManager(state, messageManager, DataManager(application), sessions, noReadReceipts()),
             notifications,
             seen
         )
