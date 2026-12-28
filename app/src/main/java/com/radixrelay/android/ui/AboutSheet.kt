@@ -10,6 +10,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Security
@@ -369,6 +370,7 @@ fun AboutSheet(
                         val powEnabled by PoWPreferenceManager.powEnabled.collectAsState()
                         val powDifficulty by PoWPreferenceManager.powDifficulty.collectAsState()
                         var backgroundEnabled by remember { mutableStateOf(com.radixrelay.android.service.MeshServicePreferences.isBackgroundEnabled(true)) }
+                        var notificationDetails by remember { mutableStateOf(NotificationDetailsPreference.isEnabled(context)) }
                         val torMode = remember { mutableStateOf(TorPreferenceManager.get(context)) }
                         val torProvider = remember { ArtiTorManager.getInstance() }
                         val torStatus by torProvider.statusFlow.collectAsState()
@@ -410,6 +412,22 @@ fun AboutSheet(
                                         color = colorScheme.outline.copy(alpha = 0.12f)
                                     )
                                     
+                                    SettingsToggleRow(
+                                        icon = Icons.Filled.Notifications,
+                                        title = stringResource(R.string.about_notification_details_title),
+                                        subtitle = stringResource(R.string.about_notification_details_desc),
+                                        checked = notificationDetails,
+                                        onCheckedChange = { enabled ->
+                                            notificationDetails = enabled
+                                            NotificationDetailsPreference.setEnabled(context, enabled)
+                                        }
+                                    )
+
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(start = 56.dp),
+                                        color = colorScheme.outline.copy(alpha = 0.12f)
+                                    )
+
                                     // Proof of Work Toggle
                                     SettingsToggleRow(
                                         icon = Icons.Filled.Speed,

@@ -973,6 +973,7 @@ class ChatViewModel(
         
         // Clear all notifications
         notificationManager.clearAllNotifications()
+        NotificationDetailsPreference.setEnabled(getApplication(), false)
 
         // Clear all media files
         com.radixrelay.android.features.file.FileUtils.clearAllMedia(getApplication())

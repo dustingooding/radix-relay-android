@@ -1,5 +1,6 @@
 package com.radixrelay.android.ui
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -163,7 +164,7 @@ class NotificationManager(
             return
         }
 
-        Log.d(TAG, "Showing notification for message from $senderNickname (peerID: $senderPeerID)")
+        Log.d(TAG, "Showing notification for a private message")
 
         val notification = PendingNotification(
             senderPeerID = senderPeerID,
@@ -199,6 +200,38 @@ class NotificationManager(
             return
         }
     }
+
+    /** Shows who wrote and what only if the user wants that, and never in the lock screen version */
+    private fun showMessageNotification(
+        id: Int,
+        detailed: NotificationCompat.Builder,
+        titleWithoutDetails: String = context.getString(R.string.notification_new_message)
+    ) {
+        val details = detailed.build()
+        val shown = if (NotificationDetailsPreference.isEnabled(context)) {
+            detailed
+        } else {
+            withoutDetails(details, titleWithoutDetails)
+        }
+        val lockScreenVersion = withoutDetails(details, context.getString(R.string.notification_new_message))
+
+        shown.setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(lockScreenVersion.build())
+        notificationManager.notify(id, shown.build())
+    }
+
+    private fun withoutDetails(details: Notification, title: String): NotificationCompat.Builder =
+        NotificationCompat.Builder(context, checkNotNull(NotificationCompat.getChannelId(details)))
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(title)
+            .setContentIntent(details.contentIntent)
+            .setAutoCancel(true)
+            .setPriority(details.priority)
+            .setCategory(NotificationCompat.getCategory(details))
+            .setGroup(NotificationCompat.getGroup(details))
+            .setGroupSummary(NotificationCompat.isGroupSummary(details))
+            .setShowWhen(true)
+            .setWhen(details.`when`)
 
     private fun showNotificationForSender(senderPeerID: String) {
         val notifications = pendingNotifications[senderPeerID] ?: return
@@ -286,9 +319,9 @@ class NotificationManager(
 
         // Use sender peer ID hash as notification ID to group messages from same sender
         val notificationId = senderPeerID.hashCode()
-        notificationManager.notify(notificationId, builder.build())
+        showMessageNotification(notificationId, builder)
 
-        Log.d(TAG, "Displayed notification for $contentTitle with ID $notificationId")
+        Log.d(TAG, "Displayed notification with ID $notificationId")
     }
 
     fun showVerificationNotification(title: String, body: String, peerID: String? = null) {
@@ -319,7 +352,9 @@ class NotificationManager(
             .setShowWhen(true)
             .setWhen(System.currentTimeMillis())
 
-        notificationManager.notify((System.currentTimeMillis() and 0x7FFFFFFF).toInt(), builder.build())
+        showMessageNotification(
+            (System.currentTimeMillis() and 0x7FFFFFFF).toInt(), builder, titleWithoutDetails = title
+        )
     }
 
     private fun showNotificationForActivePeers(peersSize: Int) {
@@ -406,7 +441,7 @@ class NotificationManager(
         
         builder.setStyle(style)
 
-        notificationManager.notify(SUMMARY_NOTIFICATION_ID, builder.build())
+        showMessageNotification(SUMMARY_NOTIFICATION_ID, builder)
 
         Log.d(TAG, "Displayed summary notification for $senderCount senders")
     }
@@ -454,7 +489,7 @@ class NotificationManager(
             return
         }
 
-        Log.d(TAG, "Showing geohash notification for $geohash from $senderNickname (mention: $isMention, first: $isFirstMessage)")
+        Log.d(TAG, "Showing geohash notification for $geohash (mention: $isMention, first: $isFirstMessage)")
 
         val notification = GeohashNotification(
             geohash = geohash,
@@ -563,7 +598,7 @@ class NotificationManager(
 
         // Use geohash hash as notification ID to group messages from same geohash
         val notificationId = 3000 + geohash.hashCode()
-        notificationManager.notify(notificationId, builder.build())
+        showMessageNotification(notificationId, builder, titleWithoutDetails = contentTitle)
 
         Log.d(TAG, "Displayed geohash notification for $contentTitle with ID $notificationId")
     }
@@ -630,7 +665,9 @@ class NotificationManager(
 
         builder.setStyle(style)
 
-        notificationManager.notify(GEOHASH_SUMMARY_NOTIFICATION_ID, builder.build())
+        showMessageNotification(
+            GEOHASH_SUMMARY_NOTIFICATION_ID, builder, titleWithoutDetails = contentTitle
+        )
 
         Log.d(TAG, "Displayed geohash summary notification for $geohashCount locations")
     }
@@ -677,7 +714,7 @@ class NotificationManager(
             return
         }
 
-        Log.d(TAG, "Showing mesh mention notification from $senderNickname")
+        Log.d(TAG, "Showing mesh mention notification")
 
         // Use a special key for mesh mentions to group them together
         val meshMentionKey = "mesh_mentions"
@@ -771,7 +808,7 @@ class NotificationManager(
 
         // Use a special notification ID for mesh mentions
         val notificationId = 4000 // Different from DM and geohash IDs
-        notificationManager.notify(notificationId, builder.build())
+        showMessageNotification(notificationId, builder, titleWithoutDetails = contentTitle)
 
         Log.d(TAG, "Displayed mesh mention notification: $contentTitle")
     }
