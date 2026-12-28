@@ -18,6 +18,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -823,6 +824,8 @@ fun PrivateChatSheet(
             onDismissRequest = onDismiss,
             sheetState = sheetState,
         ) {
+            WindowFocusEffect(viewModel.geohashViewModel::setPrivateChatFocused)
+
             Box(modifier = Modifier.fillMaxSize()) {
                 Column(
                     modifier = Modifier.fillMaxSize()
@@ -1002,5 +1005,19 @@ fun PrivateChatSheet(
                 )
             }
         }
+    }
+}
+
+/** Reports whether the window that contains this composable has the focus */
+@Composable
+private fun WindowFocusEffect(onFocusChanged: (Boolean) -> Unit) {
+    val windowInfo = LocalWindowInfo.current
+    val currentOnFocusChanged by rememberUpdatedState(onFocusChanged)
+
+    LaunchedEffect(windowInfo) {
+        snapshotFlow { windowInfo.isWindowFocused }.collect { currentOnFocusChanged(it) }
+    }
+    DisposableEffect(Unit) {
+        onDispose { currentOnFocusChanged(false) }
     }
 }

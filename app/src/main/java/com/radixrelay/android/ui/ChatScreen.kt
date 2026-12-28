@@ -23,6 +23,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.zIndex
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.radixrelay.android.model.BitchatMessage
 import com.radixrelay.android.ui.media.FullScreenImageViewer
@@ -59,6 +60,12 @@ fun ChatScreen(viewModel: ChatViewModel) {
     val privateChatSheetPeer by viewModel.privateChatSheetPeer.collectAsStateWithLifecycle()
     val showVerificationSheet by viewModel.showVerificationSheet.collectAsStateWithLifecycle()
     val showSecurityVerificationSheet by viewModel.showSecurityVerificationSheet.collectAsStateWithLifecycle()
+
+    // Not the lifecycle of the process, which reports that the app was left only after a delay
+    LifecycleResumeEffect(viewModel) {
+        viewModel.geohashViewModel.setAppVisible(true)
+        onPauseOrDispose { viewModel.geohashViewModel.setAppVisible(false) }
+    }
 
     var messageText by remember { mutableStateOf(TextFieldValue("")) }
     var showPasswordPrompt by remember { mutableStateOf(false) }

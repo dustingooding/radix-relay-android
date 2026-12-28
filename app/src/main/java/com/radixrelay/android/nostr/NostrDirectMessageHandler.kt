@@ -14,7 +14,6 @@ import com.radixrelay.android.model.DeliveryStatus
 import com.radixrelay.android.model.NoisePayload
 import com.radixrelay.android.model.NoisePayloadType
 import com.radixrelay.android.model.PrivateMessagePacket
-import com.radixrelay.android.model.ReadReceipt
 import com.radixrelay.android.protocol.BitchatPacket
 import com.radixrelay.android.services.AppStateStore
 import com.radixrelay.android.services.SeenMessageStore
@@ -82,10 +81,7 @@ class NostrDirectMessageHandler(
         reportedDowngrades.clear()
     }
 
-    /** Call when the app returns to the screen */
-    fun readOpenChat() = inbox.readOpenChat().forEach { message ->
-        message.senderPeerID?.let { nostrTransport.sendReadReceipt(ReadReceipt(message.id), it) }
-    }
+    fun readOpenChat() = inbox.readOpenChat()
 
     /** Handles a gift wrap for either of our account keys: lotl's, or the one used for NIP-17 */
     fun onAccountGiftWrap(giftWrap: NostrEvent, identity: NostrIdentity) {

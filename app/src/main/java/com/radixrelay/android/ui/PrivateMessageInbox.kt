@@ -32,19 +32,13 @@ class PrivateMessageInbox(
         }
     }
 
-    /**
-     * Call when the app returns to the screen.
-     *
-     * @return the messages that are read now, because their chat was still open
-     */
-    fun readOpenChat(): List<BitchatMessage> {
-        val peerID = chatOnScreen() ?: return emptyList()
+    /** Call when the user may see the open chat again */
+    fun readOpenChat() {
+        val peerID = chatOnScreen() ?: return
         notificationManager.clearNotificationsForSender(peerID)
-        return state.getPrivateChatsValue()[peerID].orEmpty()
-            .filter { it.senderPeerID == peerID && !seenMessages.hasRead(it.id) }
-            .onEach { seenMessages.markRead(it.id) }
+        privateChatManager.sendReadReceiptsForPeer(peerID)
     }
 
     private fun chatOnScreen(): String? =
-        state.getSelectedPrivateChatPeerValue().takeUnless { notificationManager.getAppBackgroundState() }
+        state.getSelectedPrivateChatPeerValue().takeIf { notificationManager.isPrivateChatVisible() }
 }

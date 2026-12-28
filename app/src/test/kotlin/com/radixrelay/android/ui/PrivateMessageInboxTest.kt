@@ -34,6 +34,8 @@ class PrivateMessageInboxTest {
     private lateinit var seen: SeenMessageStore
     private lateinit var notifications: NotificationManager
     private lateinit var inbox: PrivateMessageInbox
+    private val receiptsOverNostr = mutableListOf<String>()
+    private val receiptsOverBluetooth = mutableListOf<String>()
 
     private val sessions = object : NoiseSessionDelegate {
         override fun hasEstablishedSession(peerID: String) = false
@@ -50,11 +52,17 @@ class PrivateMessageInboxTest {
         )
         inbox = PrivateMessageInbox(
             state,
-            PrivateChatManager(state, messageManager, DataManager(application), sessions, noReadReceipts()),
+            PrivateChatManager(state, messageManager, DataManager(application), sessions, readReceipts()),
             notifications,
             seen
         )
     }
+
+    private fun readReceipts() = ReadReceiptSender(
+        seenMessages = seen,
+        sendOverNostr = { id, _ -> receiptsOverNostr += id },
+        sendOverBluetooth = { id, _ -> receiptsOverBluetooth += id }
+    )
 
     @After
     fun clearStore() = AppStateStore.clear()
@@ -67,6 +75,7 @@ class PrivateMessageInboxTest {
     private fun openChat(peer: String) {
         state.setSelectedPrivateChatPeer(peer)
         notifications.setCurrentPrivateChatPeer(peer)
+        notifications.setPrivateChatFocused(true)
     }
 
     private fun shownNotifications(): List<Notification> =
@@ -112,6 +121,17 @@ class PrivateMessageInboxTest {
     fun `open chat in the background shows a notification and stays unread`() {
         openChat(PEER)
         notifications.setAppBackgroundState(true)
+
+        inbox.receive(message("1"))
+
+        assertEquals(1, shownNotifications().size)
+        assertFalse(seen.hasRead("1"))
+    }
+
+    @Test
+    fun `open chat behind the notification shade or a dialog shows a notification and stays unread`() {
+        openChat(PEER)
+        notifications.setPrivateChatFocused(false)
 
         inbox.receive(message("1"))
 
@@ -166,16 +186,41 @@ class PrivateMessageInboxTest {
         messageManager.addPrivateMessage(OTHER_PEER, message("2", from = OTHER_PEER))
 
         notifications.setAppBackgroundState(false)
-        val read = inbox.readOpenChat()
+        inbox.readOpenChat()
+        inbox.readOpenChat()
 
-        assertEquals(listOf("1"), read.map { it.id })
         assertTrue(seen.hasRead("1"))
         assertFalse(seen.hasRead("2"))
-        assertTrue(inbox.readOpenChat().isEmpty())
+        assertEquals(listOf("1"), receiptsOverNostr)
+        assertTrue(shownNotifications().isEmpty())
+    }
+
+    @Test
+    fun `an open chat that is still covered is not read`() {
+        openChat(PEER)
+        notifications.setPrivateChatFocused(false)
+        inbox.receive(message("1"))
+
+        inbox.readOpenChat()
+
+        assertFalse(seen.hasRead("1"))
+        assertTrue(receiptsOverNostr.isEmpty())
+    }
+
+    @Test
+    fun `returning to an open nearby chat sends the receipt over Bluetooth`() {
+        openChat(NEARBY_PEER)
+        messageManager.addPrivateMessage(NEARBY_PEER, message("1", from = NEARBY_PEER))
+
+        inbox.readOpenChat()
+
+        assertEquals(listOf("1"), receiptsOverBluetooth)
+        assertTrue(receiptsOverNostr.isEmpty())
     }
 
     private companion object {
         const val PEER = "nostr_0123456789abcdef"
         const val OTHER_PEER = "nostr_fedcba9876543210"
+        const val NEARBY_PEER = "fedcba9876543210"
     }
 }
