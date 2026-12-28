@@ -89,6 +89,22 @@ class NostrTransport(
         }
     }
 
+    /** Answers someone who wrote to our account over NIP-17 without being a favorite */
+    fun sendPrivateMessageFromAccount(content: String, recipientHex: String, messageID: String) {
+        transportScope.launch {
+            try {
+                val packet = NostrEmbeddedBitChat.encodePMForNostrNoRecipient(content, messageID, senderPeerID)
+                if (packet == null) {
+                    Log.e(TAG, "Failed to embed private message")
+                    return@launch
+                }
+                sendOverNip17(packet, recipientHex)
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to answer from our account: ${e.message}")
+            }
+        }
+    }
+
     private fun sendPrivateMessageToLotlContact(content: String, recipientHex: String, messageID: String) {
         // Packets hold at most 255 bytes. Longer messages go as plain text, without receipts.
         val packet = NostrEmbeddedBitChat.encodePMForNostrNoRecipient(content, messageID, senderPeerID)
@@ -192,16 +208,6 @@ class NostrTransport(
         }
     }
     
-    fun sendDeliveryAck(messageID: String, to: String) {
-        transportScope.launch {
-            try {
-                sendAck(NoisePayloadType.DELIVERED, messageID, to)
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to send delivery ack via Nostr: ${e.message}")
-            }
-        }
-    }
-    
     // MARK: - Geohash ACK helpers (for per-geohash identity DMs)
     
     fun sendDeliveryAckGeohash(
@@ -280,20 +286,8 @@ class NostrTransport(
         content: String,
         toRecipientHex: String,
         messageID: String,
-        sourceGeohash: String? = null
+        geohash: String
     ) {
-        // Use provided geohash or derive from current location
-        val geohash = sourceGeohash ?: run {
-            val selected = try {
-                com.radixrelay.android.geohash.LocationChannelManager.getInstance(context).selectedChannel.value
-            } catch (_: Exception) { null }
-            if (selected !is com.radixrelay.android.geohash.ChannelID.Location) {
-                Log.w(TAG, "NostrTransport: cannot send geohash PM - not in a location channel and no geohash provided")
-                return
-            }
-            selected.channel.geohash
-        }
-        
         val fromIdentity = try {
             NostrIdentityBridge.deriveIdentity(geohash, context)
         } catch (e: Exception) {
@@ -339,8 +333,10 @@ class NostrTransport(
     
     // MARK: - Helper Methods
 
-    /** Finds the account key of a favorite, or of a lotl contact's `nostr_` conversation */
+    /** Finds the account key of a favorite, or of a lotl contact's `nostr_` conversation.
+     *  Location chats have none, because our account must not write there. */
     private fun resolveRecipientHex(peerID: String): String? {
+        if (NostrChatKey.geohashOf(peerID) != null) return null
         GeohashAliasRegistry.get(peerID)?.takeIf { isLotlContact(it) }?.let { return it }
 
         val npub = resolveNostrPublicKey(peerID)

@@ -25,17 +25,6 @@ class GeohashRepository(
     // pubkeyHex(lowercase) -> nickname (without #hash)
     private val geoNicknames: MutableMap<String, String> = mutableMapOf()
 
-    // conversation key (e.g., "nostr_<pub16>") -> source geohash it belongs to
-    private val conversationGeohash: MutableMap<String, String> = mutableMapOf()
-
-    fun setConversationGeohash(convKey: String, geohash: String) {
-        if (geohash.isNotEmpty()) {
-            conversationGeohash[convKey] = geohash
-        }
-    }
-
-    fun getConversationGeohash(convKey: String): String? = conversationGeohash[convKey]
-
     fun findPubkeyByNickname(targetNickname: String): String? {
         return geoNicknames.entries.firstOrNull { (_, nickname) ->
             val base = nickname.split("#").firstOrNull() ?: nickname
@@ -56,7 +45,6 @@ class GeohashRepository(
         geohashParticipants.clear()
         geoNicknames.clear()
         nostrKeyMapping.clear()
-        conversationGeohash.clear()
         state.setGeohashPeople(emptyList())
         state.setTeleportedGeo(emptySet())
         state.setGeohashParticipantCounts(emptyMap())

@@ -1,6 +1,7 @@
 package com.radixrelay.android.services
 
 import com.radixrelay.android.model.mergeByTimestamp
+import com.radixrelay.android.nostr.NostrChatKey
 import com.radixrelay.android.ui.ChatState
 
 object ConversationAliasResolver {
@@ -15,7 +16,10 @@ object ConversationAliasResolver {
     ): String {
         var peer = selectedPeerID
         try {
-            if (peer.startsWith("nostr_")) {
+            if (NostrChatKey.geohashOf(peer) != null) {
+                // Continuing elsewhere would reveal who is behind our identity for that location
+                return peer
+            } else if (peer.startsWith("nostr_")) {
                 val pubHex = nostrPubHexForAlias(peer)
                 if (pubHex != null) {
                     val noiseKey = findNoiseKeyForNostr(pubHex)
