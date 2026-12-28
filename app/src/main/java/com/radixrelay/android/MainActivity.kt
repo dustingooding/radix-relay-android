@@ -432,6 +432,10 @@ class MainActivity : OrientationAwareActivity() {
         if (!isMeshReady) return
 
         permissionManager.isMeshDeclined = false
+        startMesh()
+    }
+
+    private fun startMesh() {
         com.radixrelay.android.service.MeshForegroundService.start(applicationContext)
         meshService.startServices()
     }
@@ -719,7 +723,7 @@ class MainActivity : OrientationAwareActivity() {
 
                 // Set up mesh service delegate and start services
                 meshService.delegate = chatViewModel
-                if (permissionManager.isMeshDeclined) startDeclinedMeshIfPossible() else meshService.startServices()
+                if (permissionManager.isMeshDeclined) startDeclinedMeshIfPossible() else startMesh()
                 
                 // Handle any notification intent
                 handleNotificationIntent(intent)
