@@ -167,9 +167,9 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
             id = CHECK_SUBSCRIPTION,
             handler = handler,
             targetRelayUrls = NostrRelayManager.defaultRelays(),
-            onEndOfStoredEvents = {
+            onEndOfStoredEvents = { openedAtMs ->
                 scope.launch {
-                    messenger.recordCaughtUp()
+                    messenger.recordSync(openedAtMs)
                     onEndOfStoredEvents()
                 }
             }
@@ -197,8 +197,8 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
 
     private fun replaceUnusableKeys() {
         if (isAppReceiving) return
-        messenger.maintainKeys()
-        if (republishJob?.isActive != true) return
+        val isBundleStale = republishJob?.isActive == true
+        if (!messenger.maintainKeys() && !isBundleStale) return
         republishJob?.cancel()
         messenger.publishBundle()
     }
@@ -266,11 +266,11 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
     fun receive(event: NostrEvent): LotlReceipt = messenger.receive(event)
 
     /** See [UnreadLotlMessages.keepUntilRead] */
-    fun keepUntilRead(eventID: String, messageID: String) = unread.keepUntilRead(eventID, messageID)
+    fun keepUntilRead(historyID: Long, messageID: String) = unread.keepUntilRead(historyID, messageID)
 
     /** See [LotlMessenger.forget] */
-    fun forget(eventID: String) {
-        scope.launch { messenger.forget(eventID) }
+    fun forget(historyID: Long) {
+        scope.launch { messenger.forget(historyID) }
     }
 
     /** Call on [dispatcher] */
@@ -316,8 +316,6 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
     override fun onSendFailed(messageID: String, reason: String) =
         AppStateStore.updatePrivateMessageStatus(messageID, DeliveryStatus.Failed(reason))
 
-    override fun currentTimeMillis(): Long = System.currentTimeMillis()
-
     // MARK: - Helpers
 
     private fun onBundle(event: NostrEvent) {
@@ -331,7 +329,7 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
             id = MESSAGES_SUBSCRIPTION,
             handler = onGiftWrap,
             targetRelayUrls = NostrRelayManager.defaultRelays(),
-            onEndOfStoredEvents = { scope.launch { messenger.recordCaughtUp() } }
+            onEndOfStoredEvents = { openedAtMs -> scope.launch { messenger.recordSync(openedAtMs) } }
         )
     }
 
@@ -340,7 +338,7 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
         maintenanceJob = scope.launch {
             while (isActive) {
                 delay(MAINTENANCE_INTERVAL_MS)
-                messenger.maintainKeys()
+                if (messenger.maintainKeys() && isConnected()) messenger.publishBundle()
             }
         }
     }

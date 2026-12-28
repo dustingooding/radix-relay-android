@@ -4,8 +4,6 @@ import com.radixrelay.android.identity.SecretStore
 import com.radixrelay.android.nostr.NostrEvent
 import com.radixrelay.android.nostr.NostrKind
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -13,7 +11,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import uniffi.lotl.Lotl
 import uniffi.lotl.LotlConfig
-import uniffi.lotl.NostrUnwrapResult
+import uniffi.lotl.NostrReceiveResult
 import java.util.Base64
 
 /** Chats with the C++ app, which has no NIP-17 account and exchanges raw text */
@@ -40,22 +38,29 @@ class DesktopChatTest {
         )
         val fingerprint = lotl.getFingerprint()
 
-        fun announce(
-            content: String = Base64.getEncoder().encodeToString(bundle()),
-            rdxTag: String = fingerprint
-        ): NostrEvent {
-            val tags = listOf(
-                listOf("d", "radix_prekey_bundle_v1"),
-                listOf("rdx", rdxTag),
-                listOf("radix_version", "0.6.0"),
-                listOf("bundle_timestamp", "1")
-            )
-            return NostrEvent.fromJsonString(
-                lotl.signNostrEvent(30078u, tags, content, RadixProtocol.NOSTR_CONFIG)
-            )!!
-        }
+        fun announce(rdxTag: String = fingerprint): NostrEvent = NostrEvent.fromJsonString(
+            lotl.announceNostrBundle(tags(rdxTag), RadixProtocol.NOSTR_CONFIG)
+        )!!
 
-        fun bundle(): ByteArray = lotl.generateNostrBundle(RadixProtocol.NOSTR_CONFIG).payload
+        fun withdraw(): NostrEvent = NostrEvent.fromJsonString(
+            lotl.withdrawNostrBundle(tags(fingerprint), RadixProtocol.NOSTR_CONFIG)
+        )!!
+
+        /** Announces something that lotl would not */
+        fun announceContent(content: String): NostrEvent = NostrEvent.fromJsonString(
+            lotl.signNostrEvent(
+                30078u,
+                listOf(listOf("d", "radix_prekey_bundle_v1")) + tags(fingerprint),
+                content,
+                RadixProtocol.NOSTR_CONFIG
+            )
+        )!!
+
+        private fun tags(rdxTag: String) = listOf(
+            listOf("rdx", rdxTag),
+            listOf("radix_version", "0.6.0"),
+            listOf("bundle_timestamp", "1")
+        )
 
         /** The C++ `/trust` command */
         fun trust(announcement: NostrEvent): String = lotl.processNostrBundle(
@@ -67,7 +72,7 @@ class DesktopChatTest {
         )!!
 
         fun read(event: NostrEvent) =
-            (lotl.unwrapFromNostr(event.toJsonString(), RadixProtocol.NOSTR_CONFIG) as NostrUnwrapResult.Message)
+            (lotl.receiveFromNostr(event.toJsonString(), RadixProtocol.NOSTR_CONFIG) as NostrReceiveResult.Message)
                 .message
     }
 
@@ -92,7 +97,6 @@ class DesktopChatTest {
         override fun onBundleStale() = Unit
         override fun onSent(messageID: String) { sent += messageID }
         override fun onSendFailed(messageID: String, reason: String) = throw AssertionError(reason)
-        override fun currentTimeMillis() = System.currentTimeMillis()
 
         fun bundle() = published.last { it.kind == NostrKind.APP_DATA }
         fun messages() = published.filter { it.kind == NostrKind.GIFT_WRAP }
@@ -213,8 +217,8 @@ class DesktopChatTest {
         val genuine = desktop.announce()
 
         phone.messenger.onBundle(genuine.copy(createdAt = genuine.createdAt + 1))
-        phone.messenger.onBundle(desktop.announce(content = "bm9uc2Vuc2U="))
-        phone.messenger.onBundle(desktop.announce(content = "not base64!"))
+        phone.messenger.onBundle(desktop.announceContent("bm9uc2Vuc2U="))
+        phone.messenger.onBundle(desktop.announceContent("not base64!"))
         phone.messenger.onBundle(phone.bundle())
 
         assertTrue(phone.messenger.discoveredFingerprints.value.isEmpty())
@@ -226,34 +230,23 @@ class DesktopChatTest {
         val desktop = Desktop("desktop")
         val announcement = desktop.announce()
         phone.messenger.onBundle(announcement)
-        Thread.sleep(1_100)
 
-        phone.messenger.onBundle(desktop.announce(content = ""))
+        phone.messenger.onBundle(desktop.withdraw())
         phone.messenger.onBundle(announcement)
 
         assertTrue(phone.messenger.discoveredFingerprints.value.isEmpty())
     }
 
     @Test
-    fun `bundle republished by someone else leads to its real owner`() {
+    fun `bundle republished by someone else is ignored`() {
         val phone = Phone()
         val desktop = Desktop("desktop")
         val mallory = Desktop("mallory")
-        val stolen = mallory.announce(content = desktop.announce().content)
-        phone.messenger.onBundle(stolen)
 
-        val contact = phone.messenger.addContact(desktop.fingerprint, "Desk")!!
+        phone.messenger.onBundle(mallory.announceContent(desktop.announce().content))
 
-        assertNotNull(contact.lotlPubkey)
-        assertFalse(contact.hasSession)
-        val owner = desktop.lotl.nostrPublicKey(RadixProtocol.NOSTR_CONFIG)
-        assertEquals(owner, contact.lotlPubkey)
-        assertEquals(listOf(owner), phone.watchedAuthors)
-
-        phone.write(contact, "hello")
-        assertTrue(phone.messages().isEmpty())
-        phone.messenger.onBundle(desktop.announce())
-        assertEquals("hello", String(desktop.read(phone.messages().single()).plaintext))
+        assertTrue(phone.messenger.discoveredFingerprints.value.isEmpty())
+        assertNull(phone.messenger.addContact(desktop.fingerprint, "Desk"))
     }
 
     @Test

@@ -12,23 +12,23 @@ import org.robolectric.annotation.Config
 @Config(application = android.app.Application::class)
 class UnreadLotlMessagesTest {
     private val seen = SeenMessageStore({ null }, { })
-    private val forgotten = mutableListOf<String>()
+    private val forgotten = mutableListOf<Long>()
     private val unread = UnreadLotlMessages(seen, forgotten::add)
 
     @Test
     fun `message is forgotten once it is read`() {
-        unread.keepUntilRead(eventID = "event", messageID = "message")
+        unread.keepUntilRead(historyID = 1, messageID = "message")
         assertTrue(forgotten.isEmpty())
 
         seen.markRead("message")
         seen.markRead("message")
 
-        assertEquals(listOf("event"), forgotten)
+        assertEquals(listOf(1L), forgotten)
     }
 
     @Test
     fun `reading another message changes nothing`() {
-        unread.keepUntilRead(eventID = "event", messageID = "message")
+        unread.keepUntilRead(historyID = 1, messageID = "message")
 
         seen.markRead("other")
 
@@ -39,18 +39,18 @@ class UnreadLotlMessagesTest {
     fun `message that was read just before the app died is forgotten`() {
         seen.markRead("message")
 
-        unread.keepUntilRead(eventID = "event", messageID = "message")
+        unread.keepUntilRead(historyID = 1, messageID = "message")
 
-        assertEquals(listOf("event"), forgotten)
+        assertEquals(listOf(1L), forgotten)
     }
 
     @Test
-    fun `message that arrived in two events is forgotten completely`() {
-        unread.keepUntilRead(eventID = "event", messageID = "message")
-        unread.keepUntilRead(eventID = "sent again", messageID = "message")
+    fun `message that arrived twice is forgotten completely`() {
+        unread.keepUntilRead(historyID = 1, messageID = "message")
+        unread.keepUntilRead(historyID = 2, messageID = "message")
 
         seen.markRead("message")
 
-        assertEquals(setOf("event", "sent again"), forgotten.toSet())
+        assertEquals(setOf(1L, 2L), forgotten.toSet())
     }
 }

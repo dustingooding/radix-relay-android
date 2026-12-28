@@ -30,7 +30,8 @@ class NostrRelayManager internal constructor(
     private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
     private val random: Random = Random.Default,
     /** Any steadily growing time, because only differences matter */
-    private val clockMs: () -> Long = { TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) }
+    private val clockMs: () -> Long = { TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) },
+    private val unixTimeMs: () -> Long = System::currentTimeMillis
 ) {
     
     companion object {
@@ -134,8 +135,11 @@ class NostrRelayManager internal constructor(
         val targetRelayUrls: Set<String>? = null, // null means all relays
         val createdAt: Long = System.currentTimeMillis(),
         val originGeohash: String? = null, // used for logging and grouping
-        val onEndOfStoredEvents: (() -> Unit)? = null
-    )
+        val onEndOfStoredEvents: ((openedAtMs: Long) -> Unit)? = null
+    ) {
+        /** When the subscription was last sent to each relay */
+        val openedAtMs = ConcurrentHashMap<String, Long>()
+    }
     
     // Event deduplication system
     private val eventDeduplicator = NostrEventDeduplicator.getInstance()
@@ -361,7 +365,7 @@ class NostrRelayManager internal constructor(
         id: String = generateSubscriptionId(),
         handler: (NostrEvent) -> Unit,
         targetRelayUrls: List<String>? = null,
-        onEndOfStoredEvents: (() -> Unit)? = null
+        onEndOfStoredEvents: ((openedAtMs: Long) -> Unit)? = null
     ): String {
         // Store subscription info for persistent tracking
         val subscriptionInfo = SubscriptionInfo(
@@ -400,6 +404,7 @@ class NostrRelayManager internal constructor(
                 val webSocket = connections[relayUrl]
                 if (webSocket != null) {
                     try {
+                        subscriptionInfo.openedAtMs[relayUrl] = unixTimeMs()
                         val success = webSocket.send(message)
                         if (success) {
                             // Track subscription for this relay
@@ -805,8 +810,10 @@ class NostrRelayManager internal constructor(
                 is NostrResponse.EndOfStoredEvents -> {
                     Log.v(TAG, "End of stored events for subscription: ${response.subscriptionId}")
                     // Same dispatcher as event handlers, so this runs after the stored events
-                    activeSubscriptions[response.subscriptionId]?.onEndOfStoredEvents?.let { callback ->
-                        scope.launch(Dispatchers.Main) { callback() }
+                    val subscription = activeSubscriptions[response.subscriptionId]
+                    val openedAtMs = subscription?.openedAtMs?.get(relayUrl)
+                    if (openedAtMs != null) {
+                        scope.launch(Dispatchers.Main) { subscription.onEndOfStoredEvents?.invoke(openedAtMs) }
                     }
                 }
                 
@@ -926,6 +933,7 @@ class NostrRelayManager internal constructor(
                 val request = NostrRequest.Subscribe(subscriptionInfo.id, listOf(subscriptionInfo.filter))
                 val message = gson.toJson(request, NostrRequest::class.java)
                 
+                subscriptionInfo.openedAtMs[relayUrl] = unixTimeMs()
                 val success = webSocket.send(message)
                 if (success) {
                     // Track subscription for this relay

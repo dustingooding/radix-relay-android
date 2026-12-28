@@ -31,7 +31,6 @@ class LotlMessengerTest {
         val failures = mutableMapOf<String, String>()
         var watchedAuthors = emptyList<String>()
         var staleBundles = 0
-        var clock: Long? = null
         var isOnline = true
         var relayAnswers = true
         lateinit var messenger: LotlMessenger
@@ -55,18 +54,14 @@ class LotlMessengerTest {
         override fun onBundleStale() { staleBundles++ }
         override fun onSent(messageID: String) { sent += messageID }
         override fun onSendFailed(messageID: String, reason: String) { failures[messageID] = reason }
-        override fun currentTimeMillis() = clock ?: System.currentTimeMillis()
 
         fun bundle() = published.last { it.kind == NostrKind.APP_DATA }
 
-        /** Signs the current bundle again, as if a different release had published it */
+        /** Publishes a bundle as if a different release had done it */
         fun bundleFromVersion(version: String?): NostrEvent {
-            val tags = bundle().tags.filter { it[0] != "radix_version" } +
-                listOfNotNull(version?.let { listOf("radix_version", it) })
+            val tags = listOfNotNull(version?.let { listOf("radix_version", it) })
             val json = LotlDatabase(folder.root.resolve("$name.db"), secrets).open().use {
-                it.signNostrEvent(
-                    NostrKind.APP_DATA.toUShort(), tags, bundle().content, RadixProtocol.NOSTR_CONFIG
-                )
+                it.announceNostrBundle(tags, RadixProtocol.NOSTR_CONFIG)
             }
             return NostrEvent.fromJsonString(json)!!
         }
@@ -454,7 +449,7 @@ class LotlMessengerTest {
         alice.send(bob, "unread")
         val (read, unread) = bob.receiveFrom(alice)
 
-        bob.messenger.forget(read.eventID)
+        bob.messenger.forget(read.historyID)
         bob.launch().start()
 
         assertEquals(listOf(unread), bob.messenger.unreadMessages())
@@ -472,18 +467,6 @@ class LotlMessengerTest {
         bob.messenger.start()
 
         assertTrue(bob.messenger.unreadMessages().isEmpty())
-    }
-
-    @Test
-    fun `sender cannot date a message in the future`() {
-        val alice = device("alice", 'a')
-        val bob = device("bob", 'b')
-        befriend(alice, bob)
-        bob.clock = 1_700_000_000_000
-
-        alice.send(bob, "hello")
-
-        assertEquals(1_700_000_000_000, bob.receiveFrom(alice).single().sentAtMs)
     }
 
     @Test
@@ -520,27 +503,39 @@ class LotlMessengerTest {
     }
 
     @Test
-    fun `bundle stays published until its keys are rotated`() {
+    fun `bundle needs no replacement once a relay accepted it`() {
         val alice = device("alice", 'a')
         val bob = device("bob", 'b')
         assertEquals(IntroductionResult.LINKED, alice.meet(bob))
         alice.messenger.onBundle(bob.bundle())
-        val before = bob.staleBundles
 
         alice.send(bob, "hello")
         assertEquals("packet:hello", bob.receiveFrom(alice).single().text)
-        bob.messenger.maintainKeys()
 
-        assertEquals(before, bob.staleBundles)
+        assertFalse(bob.messenger.maintainKeys())
+        assertEquals(0, bob.staleBundles)
     }
 
     @Test
-    fun `subscription reaches two days before the last catch-up`() {
+    fun `bundle that no relay accepted must be published again, also after a restart`() {
+        val alice = Device("alice", "a".repeat(64)).also { it.relayAnswers = false }
+        alice.messenger.start()
+        assertTrue(alice.messenger.maintainKeys())
+
+        val relaunched = alice.launch().also { it.open() }
+        assertTrue(relaunched.maintainKeys())
+
+        alice.relayAnswers = true
+        relaunched.publishBundle()
+        assertFalse(relaunched.maintainKeys())
+    }
+
+    @Test
+    fun `subscription reaches two days before the last completed one was opened`() {
         val alice = device("alice", 'a')
         assertNull(alice.messenger.messagesSinceMs())
 
-        alice.clock = 1_700_000_000_000
-        alice.messenger.recordCaughtUp()
+        alice.messenger.recordSync(subscribedAtMs = 1_700_000_000_999)
 
         assertEquals(1_700_000_000_000 - 2 * 24 * 60 * 60 * 1000, alice.messenger.messagesSinceMs())
     }
@@ -564,7 +559,7 @@ class LotlMessengerTest {
         val alice = device("alice", 'a')
         val bob = device("bob", 'b')
         befriend(alice, bob)
-        alice.messenger.recordCaughtUp()
+        alice.messenger.recordSync(1_700_000_000_000)
         assertEquals(IntroductionResult.LINKED, alice.meet(device("carol", 'c')))
         alice.messenger.send("c".repeat(64), "packet:waiting", null, null)
         assertTrue("lotl_outgoing_queue" in alice.secrets.values)

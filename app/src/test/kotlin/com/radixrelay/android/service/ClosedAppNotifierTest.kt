@@ -47,8 +47,8 @@ class ClosedAppNotifierTest {
             application.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
         ).allNotifications
 
-    private fun lotlMessage(text: String, eventID: String = "event") = LotlReceipt.Message(
-        eventID, LotlContact(accountPubkey = null, lotlPubkey = ALICE), "fingerprint", text, 1
+    private fun lotlMessage(text: String) = LotlReceipt.Message(
+        1, LotlContact(accountPubkey = null, lotlPubkey = ALICE), "fingerprint", text, 1
     )
 
     private fun packet(text: String, id: String = "message") =

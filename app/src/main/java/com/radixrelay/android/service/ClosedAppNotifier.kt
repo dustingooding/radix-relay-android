@@ -25,7 +25,7 @@ class ClosedAppNotifier(
     fun onLotlMessage(message: LotlReceipt.Message) = notify(
         senderPubkey = message.contact.conversationPubkey,
         senderName = message.contact.displayName,
-        eventID = message.eventID,
+        eventID = message.messageID,
         text = message.text,
         payload = EmbeddedPacket.decode(message.text)
     )
