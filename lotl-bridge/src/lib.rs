@@ -1,6 +1,11 @@
 #[cfg(feature = "nostr")]
+mod unread;
+
+#[cfg(feature = "nostr")]
 use nostr::JsonUtil;
 use std::sync::{Arc, Mutex};
+#[cfg(feature = "nostr")]
+use unread::UnreadMessage;
 use tokio::runtime::Runtime;
 
 // Wrapper types for FFI boundary
@@ -178,6 +183,8 @@ impl Lotl {
 
         let lotl_config = config.try_into()?;
         let inner = runtime.block_on(async { lotl::Lotl::new(lotl_config).await })?;
+        #[cfg(feature = "nostr")]
+        unread::create_table(&inner)?;
 
         Ok(Self { inner: Arc::new(Mutex::new(inner)), runtime })
     }
@@ -347,6 +354,10 @@ impl Lotl {
             .block_on(lotl.wrap_for_nostr(&fingerprint, &plaintext, &config.into()))?)
     }
 
+    /// Opens an event and keeps its message in the database until [`Self::delete_unread_message`]
+    ///
+    /// An event can be opened only once. Both steps therefore happen together or not at all: if the
+    /// app dies in between, the event counts as unopened, and a relay can deliver it again.
     #[cfg(feature = "nostr")]
     pub fn unwrap_from_nostr(
         &self,
@@ -354,9 +365,33 @@ impl Lotl {
         config: NostrConfig,
     ) -> Result<NostrUnwrapResult, LotlError> {
         let mut lotl = self.inner.lock().unwrap();
-        let result = self.runtime.block_on(lotl.unwrap_from_nostr(&event_json, &config.into()))?;
-        Ok(result.into())
+        let config = config.into();
+        unread::in_transaction(&mut lotl, |lotl| {
+            let result = self.runtime.block_on(lotl.unwrap_from_nostr(&event_json, &config))?;
+            if let lotl::NostrUnwrapResult::Message(message) = &result {
+                unread::store(lotl, &event_id(&event_json)?, message)?;
+            }
+            Ok(result.into())
+        })
     }
+
+    /// Returns the messages that were not deleted yet, oldest first
+    #[cfg(feature = "nostr")]
+    pub fn unread_messages(&self) -> Result<Vec<UnreadMessage>, LotlError> {
+        unread::all(&self.inner.lock().unwrap())
+    }
+
+    #[cfg(feature = "nostr")]
+    pub fn delete_unread_message(&self, event_id: String) -> Result<(), LotlError> {
+        unread::delete(&self.inner.lock().unwrap(), &event_id)
+    }
+}
+
+#[cfg(feature = "nostr")]
+fn event_id(event_json: &str) -> Result<String, LotlError> {
+    let event = nostr::Event::from_json(event_json)
+        .map_err(|e| LotlError::Error(format!("Invalid Nostr event: {e}")))?;
+    Ok(event.id.to_hex())
 }
 
 /// How far before the last connection a message subscription must start

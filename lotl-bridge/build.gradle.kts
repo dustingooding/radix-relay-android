@@ -45,7 +45,7 @@ val cargoBuild = tasks.register<Exec>("cargoBuild") {
     dependsOn("checkRustTools")
 
     inputs.files("Cargo.toml", "Cargo.lock", "build.rs")
-    inputs.files("src/lib.rs", "src/lotl.udl").withPropertyName("rustSources")
+    inputs.files("src/lib.rs", "src/unread.rs", "src/lotl.udl").withPropertyName("rustSources")
     outputs.dir(jniLibsDir)
 
     environment("ANDROID_NDK_HOME", android.ndkDirectory.absolutePath)
@@ -123,8 +123,15 @@ val buildHostLibrary = tasks.register<Exec>("buildHostLibrary") {
     commandLine("cargo", "build", "--locked")
 }
 
+val testRust = tasks.register<Exec>("testRust") {
+    description = "Run the tests that are written in Rust"
+    group = "verification"
+    environment("RUST_MIN_STACK", 4 * 1024 * 1024)
+    commandLine("cargo", "test", "--locked", "--lib")
+}
+
 tasks.withType<Test>().configureEach {
-    dependsOn(buildHostLibrary)
+    dependsOn(buildHostLibrary, testRust)
     systemProperty("jna.library.path", file("target/debug").absolutePath)
     // Unoptimized post-quantum crypto overflows the default 1 MB stack; release builds need far less
     jvmArgs("-Xss4m")

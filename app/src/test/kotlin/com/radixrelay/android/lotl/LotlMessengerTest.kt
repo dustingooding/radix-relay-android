@@ -406,6 +406,50 @@ class LotlMessengerTest {
     }
 
     @Test
+    fun `unread messages survive a restart in the order they came`() {
+        val alice = device("alice", 'a')
+        val bob = device("bob", 'b')
+        befriend(alice, bob)
+        alice.send(bob, "first")
+        alice.send(bob, "second")
+        val received = bob.receiveFrom(alice)
+
+        bob.launch().start()
+
+        assertEquals(received, bob.messenger.unreadMessages())
+        assertEquals(listOf("packet:first", "packet:second"), received.map { it.text })
+    }
+
+    @Test
+    fun `forgotten message does not come back after a restart`() {
+        val alice = device("alice", 'a')
+        val bob = device("bob", 'b')
+        befriend(alice, bob)
+        alice.send(bob, "read")
+        alice.send(bob, "unread")
+        val (read, unread) = bob.receiveFrom(alice)
+
+        bob.messenger.forget(read.eventID)
+        bob.launch().start()
+
+        assertEquals(listOf(unread), bob.messenger.unreadMessages())
+    }
+
+    @Test
+    fun `wipe erases unread messages`() {
+        val alice = device("alice", 'a')
+        val bob = device("bob", 'b')
+        befriend(alice, bob)
+        alice.send(bob, "secret")
+        assertEquals(1, bob.receiveFrom(alice).size)
+
+        bob.messenger.wipe()
+        bob.messenger.start()
+
+        assertTrue(bob.messenger.unreadMessages().isEmpty())
+    }
+
+    @Test
     fun `sender cannot date a message in the future`() {
         val alice = device("alice", 'a')
         val bob = device("bob", 'b')

@@ -53,6 +53,13 @@ dictionary NostrDecryptResult {
   u64 sent_at_ms;
 };
 
+dictionary UnreadMessage {
+  string event_id;
+  string fingerprint;
+  bytes plaintext;
+  u64 sent_at_ms;
+};
+
 [Enum]
 interface NostrUnwrapResult {
   Message(NostrDecryptResult message);
@@ -125,4 +132,10 @@ interface Lotl {
 
   [Throws=LotlError]
   NostrUnwrapResult unwrap_from_nostr(string event_json, NostrConfig config);
+
+  [Throws=LotlError]
+  sequence<UnreadMessage> unread_messages();
+
+  [Throws=LotlError]
+  void delete_unread_message(string event_id);
 };

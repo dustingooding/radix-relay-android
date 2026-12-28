@@ -7,7 +7,6 @@ import com.radixrelay.android.nostr.NostrKind
 import kotlinx.coroutines.flow.StateFlow
 import uniffi.lotl.Lotl
 import uniffi.lotl.LotlException
-import uniffi.lotl.NostrDecryptResult
 import uniffi.lotl.NostrUnwrapResult
 import uniffi.lotl.nostrTimestampJitterSeconds
 import java.util.Base64
@@ -38,7 +37,9 @@ interface LotlEnvironment {
 }
 
 sealed class LotlReceipt {
+    /** Stays stored until [LotlMessenger.forget] is called with its [eventID] */
     data class Message(
+        val eventID: String,
         val contact: LotlContact,
         val fingerprint: String,
         val text: String,
@@ -340,7 +341,15 @@ class LotlMessenger(
 
         return try {
             when (val result = lotl.unwrapFromNostr(event.toJsonString(), RadixProtocol.NOSTR_CONFIG)) {
-                is NostrUnwrapResult.Message -> onMessage(lotl, result.message)
+                is NostrUnwrapResult.Message -> {
+                    val message = result.message
+                    if (message.preKeyConsumed) environment.onBundleStale()
+                    val receipt = toReceipt(
+                        lotl, event.id, message.fingerprint, message.plaintext, message.sentAtMs
+                    )
+                    sendWaiting()
+                    receipt
+                }
                 is NostrUnwrapResult.AlreadyProcessed -> LotlReceipt.Nothing
                 is NostrUnwrapResult.NotLotl -> LotlReceipt.NotLotl
             }
@@ -350,18 +359,39 @@ class LotlMessenger(
         }
     }
 
-    private fun onMessage(lotl: Lotl, message: NostrDecryptResult): LotlReceipt {
-        if (message.preKeyConsumed) environment.onBundleStale()
+    /** Messages that were received, perhaps before a restart, and not forgotten yet */
+    @Synchronized
+    fun unreadMessages(): List<LotlReceipt.Message> {
+        val lotl = lotl ?: return emptyList()
+        return lotl.unreadMessages().map {
+            toReceipt(lotl, it.eventId, it.fingerprint, it.plaintext, it.sentAtMs)
+        }
+    }
 
-        val lotlPubkey = checkNotNull(lotl.getPeerNostrPubkey(message.fingerprint))
-        val contact = contacts.recordMessage(lotlPubkey, message.fingerprint)
-        sendWaiting()
+    /** Deletes a received message from storage */
+    @Synchronized
+    fun forget(eventID: String) {
+        try {
+            lotl?.deleteUnreadMessage(eventID)
+        } catch (e: LotlException) {
+            Log.w(TAG, "Could not delete a read message, will try again at the next start: ${e.message}")
+        }
+    }
 
-        val text = String(message.plaintext, Charsets.UTF_8)
+    private fun toReceipt(
+        lotl: Lotl,
+        eventID: String,
+        fingerprint: String,
+        plaintext: ByteArray,
+        claimedSentAtMs: ULong
+    ): LotlReceipt.Message {
+        val lotlPubkey = checkNotNull(lotl.getPeerNostrPubkey(fingerprint))
+        val contact = contacts.recordMessage(lotlPubkey, fingerprint)
+        val text = String(plaintext, Charsets.UTF_8)
 
         // A sender whose clock runs ahead must not pin their message to the end of the chat
-        val sentAtMs = message.sentAtMs.toLong().coerceIn(0, environment.currentTimeMillis())
-        return LotlReceipt.Message(contact, message.fingerprint, text, sentAtMs)
+        val sentAtMs = claimedSentAtMs.toLong().coerceIn(0, environment.currentTimeMillis())
+        return LotlReceipt.Message(eventID, contact, fingerprint, text, sentAtMs)
     }
 
     // MARK: - Catching up
