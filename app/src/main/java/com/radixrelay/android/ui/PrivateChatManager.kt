@@ -28,7 +28,8 @@ class PrivateChatManager(
     private val state: ChatState,
     private val messageManager: MessageManager,
     private val dataManager: DataManager,
-    private val noiseSessionDelegate: NoiseSessionDelegate
+    private val noiseSessionDelegate: NoiseSessionDelegate,
+    private val readReceipts: ReadReceiptSender
 ) {
 
     companion object {
@@ -73,7 +74,7 @@ class PrivateChatManager(
         messageManager.initializePrivateChat(peerID)
 
         // Send read receipts for all unread messages from this peer
-        sendReadReceiptsForPeer(peerID, meshService)
+        sendReadReceiptsForPeer(peerID)
 
         return true
     }
@@ -334,34 +335,13 @@ class PrivateChatManager(
      * Send read receipts for all unread messages from a specific peer
      * Called when the user focuses on a private chat
      */
-    fun sendReadReceiptsForPeer(peerID: String, meshService: BluetoothMeshService) {
-        // Collect candidate messages: all incoming messages from this peer in the conversation
-        val chats = try { state.getPrivateChatsValue() } catch (_: Exception) { emptyMap<String, List<BitchatMessage>>() }
-        val messages = chats[peerID].orEmpty()
-
-        if (messages.isEmpty()) {
-            Log.d(TAG, "No messages found for peer $peerID to send read receipts")
-        }
-
-        val myNickname = state.getNicknameValue() ?: "unknown"
-        var sentCount = 0
-        messages.forEach { msg ->
-            // Only for incoming messages from this peer
-            if (msg.senderPeerID == peerID) {
-                try {
-                    meshService.sendReadReceipt(msg.id, peerID, myNickname)
-                    sentCount += 1
-                } catch (e: Exception) {
-                    Log.w(TAG, "Failed to send read receipt for message ${msg.id}: ${e.message}")
-                }
-            }
-        }
+    private fun sendReadReceiptsForPeer(peerID: String) {
+        readReceipts.sendForUnread(state.getPrivateChatsValue()[peerID].orEmpty(), peerID)
 
         // Clear any locally tracked unread queue for this peer
         unreadReceivedMessages.remove(peerID)
         // Also clear UI unread marker for this peer now that chat is focused/read
         try { messageManager.clearPrivateUnreadMessages(peerID) } catch (_: Exception) { }
-        Log.d(TAG, "Sent $sentCount read receipts for peer $peerID (from conversation messages)")
     }
 
     fun cleanupDisconnectedPeer(peerID: String) {
