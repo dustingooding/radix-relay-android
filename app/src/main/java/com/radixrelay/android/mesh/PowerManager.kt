@@ -56,6 +56,7 @@ class PowerManager(private val context: Context) : LifecycleEventObserver {
     private var isCharging = false
     private var batteryLevel = 100
     private var isAppInBackground = true
+    @Volatile private var isStarted = false
     
     private val powerScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var dutyCycleJob: Job? = null
@@ -108,6 +109,7 @@ class PowerManager(private val context: Context) : LifecycleEventObserver {
     
     fun start() {
         Log.i(TAG, "Starting power management")
+        isStarted = true
         startDutyCycle()
     }
     
@@ -298,6 +300,7 @@ class PowerManager(private val context: Context) : LifecycleEventObserver {
     
     private fun startDutyCycle() {
         stopDutyCycle()
+        if (!isStarted) return
         
         if (!shouldUseDutyCycle()) {
             delegate?.onScanStateChanged(true) // Always scan in performance mode

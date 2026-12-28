@@ -19,6 +19,7 @@ class PermissionManager(private val context: Context) {
         private const val TAG = "PermissionManager"
         private const val PREFS_NAME = "bitchat_permissions"
         private const val KEY_FIRST_TIME_COMPLETE = "first_time_onboarding_complete"
+        private const val KEY_MESH_DECLINED = "mesh_declined"
     }
 
     private val sharedPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -40,13 +41,26 @@ class PermissionManager(private val context: Context) {
         Log.d(TAG, "First-time onboarding marked as complete")
     }
 
+    /** The user chose to continue without Bluetooth and location */
+    var isMeshDeclined: Boolean
+        get() = sharedPrefs.getBoolean(KEY_MESH_DECLINED, false)
+        set(declined) = sharedPrefs.edit().putBoolean(KEY_MESH_DECLINED, declined).apply()
+
+    fun areMeshPermissionsGranted(): Boolean = getMeshPermissions().all { isPermissionGranted(it) }
+
     /**
-     * Get required permissions that can be requested together.
+     * Permissions that must be granted, unless the user continues without Bluetooth.
+     */
+    fun getRequiredPermissions(): List<String> =
+        if (isMeshDeclined) emptyList() else getMeshPermissions()
+
+    /**
+     * Get the mesh permissions, which can be requested together.
      * Background location is handled separately to ensure correct request order.
      * Note: Notification permission is optional and not included here,
      * so the app works without notification access.
      */
-    fun getRequiredPermissions(): List<String> {
+    private fun getMeshPermissions(): List<String> {
         val permissions = mutableListOf<String>()
 
         // Bluetooth permissions (API level dependent)
@@ -79,7 +93,7 @@ class PermissionManager(private val context: Context) {
      * Must be requested after foreground location permissions are granted.
      */
     fun needsBackgroundLocationPermission(): Boolean {
-        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !isMeshDeclined
     }
 
     fun getBackgroundLocationPermission(): String? {
@@ -186,7 +200,7 @@ class PermissionManager(private val context: Context) {
         categories.add(
             PermissionCategory(
                 type = PermissionType.NEARBY_DEVICES,
-                description = "Required to discover bitchat users via Bluetooth",
+                description = context.getString(R.string.perm_mesh_bluetooth_desc),
                 permissions = bluetoothPermissions,
                 isGranted = bluetoothPermissions.all { isPermissionGranted(it) },
                 systemDescription = "Allow bitchat to connect to nearby devices"
@@ -202,7 +216,7 @@ class PermissionManager(private val context: Context) {
         categories.add(
             PermissionCategory(
                 type = PermissionType.PRECISE_LOCATION,
-                description = "Required by Android to discover nearby bitchat users via Bluetooth",
+                description = context.getString(R.string.perm_mesh_location_desc),
                 permissions = locationPermissions,
                 isGranted = locationPermissions.all { isPermissionGranted(it) },
                 systemDescription = "bitchat needs this to scan for nearby devices"

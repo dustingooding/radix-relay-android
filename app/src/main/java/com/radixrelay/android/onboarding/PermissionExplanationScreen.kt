@@ -33,7 +33,8 @@ import com.radixrelay.android.R
 fun PermissionExplanationScreen(
     modifier: Modifier,
     permissionCategories: List<PermissionCategory>,
-    onContinue: () -> Unit
+    onContinue: () -> Unit,
+    onContinueWithoutBluetooth: () -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val scrollState = rememberScrollState()
@@ -46,7 +47,7 @@ fun PermissionExplanationScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 24.dp)
-                .padding(bottom = 88.dp) // Leave space for the fixed button
+                .padding(bottom = 144.dp) // Leave space for the fixed buttons
                 .verticalScroll(scrollState),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -143,7 +144,7 @@ fun PermissionExplanationScreen(
             Spacer(modifier = Modifier.height(24.dp))
         }
 
-        // Fixed button at bottom
+        // Fixed buttons at bottom
         Surface(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -151,23 +152,24 @@ fun PermissionExplanationScreen(
             color = colorScheme.surface,
             shadowElevation = 8.dp
         ) {
-            Button(
-                onClick = onContinue,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 16.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colorScheme.primary
-                )
-            ) {
-                Text(
-                    text = stringResource(R.string.grant_permissions),
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    modifier = Modifier.padding(vertical = 4.dp)
-                )
+            Column(modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp)) {
+                Button(
+                    onClick = onContinue,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colorScheme.primary
+                    )
+                ) {
+                    Text(
+                        text = stringResource(R.string.grant_permissions),
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        modifier = Modifier.padding(vertical = 4.dp)
+                    )
+                }
+                ContinueWithoutBluetoothButton(onContinueWithoutBluetooth)
             }
         }
     }

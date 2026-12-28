@@ -421,6 +421,13 @@
   <string name="perm_battery_desc">Disable battery optimization to ensure bitchat runs reliably in the background and maintains mesh network connections</string>
   <string name="perm_battery_system">Allow bitchat to run without battery restrictions</string>
 
+  <!-- Bluetooth and location are optional -->
+  <string name="perm_mesh_bluetooth_desc">Optional. Finds people nearby and chats with them over Bluetooth, without internet</string>
+  <string name="perm_mesh_location_desc">Optional. Android requires it to find nearby devices over Bluetooth</string>
+  <string name="without_bluetooth_title">Without Bluetooth</string>
+  <string name="without_bluetooth_explanation">Chats with people nearby need both Bluetooth and location. Without them:\n\n• you cannot see or message people nearby\n• nothing works without internet\n• you may not receive messages while the app is in the background\n\nMessages over the internet still work while the app is open.\n\nYou can allow both later in the Android settings for this app.</string>
+  <string name="continue_without_bluetooth">Continue without Bluetooth</string>
+
   <!-- Permission types -->
   <string name="perm_type_nearby_devices">Nearby Devices</string>
   <string name="perm_type_precise_location">Precise Location</string>

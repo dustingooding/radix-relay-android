@@ -36,6 +36,8 @@ import com.radixrelay.android.onboarding.OnboardingCoordinator
 import com.radixrelay.android.onboarding.OnboardingState
 import com.radixrelay.android.onboarding.PermissionExplanationScreen
 import com.radixrelay.android.onboarding.PermissionManager
+import com.radixrelay.android.onboarding.WithoutBluetoothScreen
+import com.radixrelay.android.onboarding.meshPageFor
 import com.radixrelay.android.ui.ChatScreen
 import com.radixrelay.android.ui.ChatViewModel
 import com.radixrelay.android.ui.OrientationAwareActivity
@@ -139,7 +141,7 @@ class MainActivity : OrientationAwareActivity() {
             onBackgroundLocationRequired = {
                 mainViewModel.updateOnboardingState(OnboardingState.BACKGROUND_LOCATION_EXPLANATION)
             },
-            onOnboardingFailed = ::handleOnboardingFailed
+            onMeshPermissionsDenied = ::showWithoutBluetooth
         )
         
         setContent {
@@ -222,6 +224,7 @@ class MainActivity : OrientationAwareActivity() {
                     onRetry = {
                         checkBluetoothAndProceed()
                     },
+                    onContinueWithoutBluetooth = ::showWithoutBluetooth,
                     isLoading = isBluetoothLoading
                 )
             }
@@ -237,6 +240,7 @@ class MainActivity : OrientationAwareActivity() {
                     onRetry = {
                         checkLocationAndProceed()
                     },
+                    onContinueWithoutBluetooth = ::showWithoutBluetooth,
                     isLoading = isLocationLoading
                 )
             }
@@ -267,6 +271,21 @@ class MainActivity : OrientationAwareActivity() {
                     onContinue = {
                         mainViewModel.updateOnboardingState(OnboardingState.PERMISSION_REQUESTING)
                         onboardingCoordinator.requestPermissions()
+                    },
+                    onContinueWithoutBluetooth = ::showWithoutBluetooth
+                )
+            }
+
+            OnboardingState.WITHOUT_BLUETOOTH -> {
+                WithoutBluetoothScreen(
+                    modifier = modifier,
+                    onContinue = ::continueWithoutBluetooth,
+                    onRetry = {
+                        mainViewModel.updateOnboardingState(OnboardingState.CHECKING)
+                        checkOnboardingStatus()
+                    },
+                    onOpenSettings = {
+                        onboardingCoordinator.openAppSettings()
                     }
                 )
             }
@@ -363,6 +382,10 @@ class MainActivity : OrientationAwareActivity() {
             proceedWithPermissionCheck()
             return
         }
+        if (permissionManager.isMeshDeclined) {
+            checkBatteryOptimizationAndProceed()
+            return
+        }
         
         // For existing users, check Bluetooth status first
         bluetoothStatusManager.logBluetoothStatus()
@@ -388,6 +411,46 @@ class MainActivity : OrientationAwareActivity() {
         }
     }
     
+    private fun showWithoutBluetooth() =
+        mainViewModel.updateOnboardingState(OnboardingState.WITHOUT_BLUETOOTH)
+
+    private fun continueWithoutBluetooth() {
+        permissionManager.isMeshDeclined = true
+        if (permissionManager.isFirstTimeLaunch()) {
+            mainViewModel.updateOnboardingState(OnboardingState.PERMISSION_REQUESTING)
+            onboardingCoordinator.requestPermissions()
+        } else {
+            checkBatteryOptimizationAndProceed()
+        }
+    }
+
+    /** Uses Bluetooth again as soon as the user allows it and switches it on */
+    private fun startDeclinedMeshIfPossible() {
+        val isMeshReady = permissionManager.areMeshPermissionsGranted() &&
+            bluetoothStatusManager.checkBluetoothStatus() == BluetoothStatus.ENABLED &&
+            locationStatusManager.checkLocationStatus() == LocationStatus.ENABLED
+        if (!isMeshReady) return
+
+        permissionManager.isMeshDeclined = false
+        com.radixrelay.android.service.MeshForegroundService.start(applicationContext)
+        meshService.startServices()
+    }
+
+    /** @return false if Bluetooth and location need no page */
+    private fun showMeshPageIfNeeded(): Boolean {
+        val bluetooth = bluetoothStatusManager.checkBluetoothStatus()
+        val location = locationStatusManager.checkLocationStatus()
+        val page = meshPageFor(permissionManager.isMeshDeclined, bluetooth, location) ?: return false
+
+        Log.d("MainActivity", "Showing $page (Bluetooth: $bluetooth, location: $location)")
+        mainViewModel.updateBluetoothStatus(bluetooth)
+        mainViewModel.updateBluetoothLoading(false)
+        mainViewModel.updateLocationStatus(location)
+        mainViewModel.updateLocationLoading(false)
+        mainViewModel.updateOnboardingState(page)
+        return true
+    }
+
     /**
      * Proceed with permission checking 
      */
@@ -422,6 +485,10 @@ class MainActivity : OrientationAwareActivity() {
      * Handle Bluetooth enabled callback
      */
     private fun handleBluetoothEnabled() {
+        if (permissionManager.isMeshDeclined) {
+            startDeclinedMeshIfPossible()
+            return
+        }
         Log.d("MainActivity", "Bluetooth enabled by user")
         mainViewModel.updateBluetoothLoading(false)
         mainViewModel.updateBluetoothStatus(BluetoothStatus.ENABLED)
@@ -470,6 +537,10 @@ class MainActivity : OrientationAwareActivity() {
      * Handle Location enabled callback
      */
     private fun handleLocationEnabled() {
+        if (permissionManager.isMeshDeclined) {
+            startDeclinedMeshIfPossible()
+            return
+        }
         Log.d("MainActivity", "Location services enabled by user")
         mainViewModel.updateLocationLoading(false)
         mainViewModel.updateLocationStatus(LocationStatus.ENABLED)
@@ -480,37 +551,25 @@ class MainActivity : OrientationAwareActivity() {
      * Handle Location disabled callback
      */
     private fun handleLocationDisabled(message: String) {
+        if (permissionManager.isMeshDeclined) return
         Log.w("MainActivity", "Location services disabled or failed: $message")
         mainViewModel.updateLocationLoading(false)
         mainViewModel.updateLocationStatus(locationStatusManager.checkLocationStatus())
 
-        when {
-            mainViewModel.locationStatus.value == LocationStatus.NOT_AVAILABLE -> {
-                // Show permanent error for devices without location services
-                mainViewModel.updateErrorMessage(message)
-                mainViewModel.updateOnboardingState(OnboardingState.ERROR)
-            }
-            else -> {
-                // Stay on location check screen for retry
-                mainViewModel.updateOnboardingState(OnboardingState.LOCATION_CHECK)
-            }
-        }
+        // Stay on location check screen for retry
+        mainViewModel.updateOnboardingState(OnboardingState.LOCATION_CHECK)
     }
     
     /**
      * Handle Bluetooth disabled callback
      */
     private fun handleBluetoothDisabled(message: String) {
+        if (permissionManager.isMeshDeclined) return
         Log.w("MainActivity", "Bluetooth disabled or failed: $message")
         mainViewModel.updateBluetoothLoading(false)
         mainViewModel.updateBluetoothStatus(bluetoothStatusManager.checkBluetoothStatus())
         
         when {
-            mainViewModel.bluetoothStatus.value == BluetoothStatus.NOT_SUPPORTED -> {
-                // Show permanent error for unsupported devices
-                mainViewModel.updateErrorMessage(message)
-                mainViewModel.updateOnboardingState(OnboardingState.ERROR)
-            }
             message.contains("Permission") && permissionManager.isFirstTimeLaunch() -> {
                 // During first-time onboarding, if Bluetooth enable fails due to permissions,
                 // proceed to permission explanation screen where user will grant permissions first
@@ -532,9 +591,8 @@ class MainActivity : OrientationAwareActivity() {
     private fun handleOnboardingComplete() {
         Log.d("MainActivity", "Onboarding completed, checking Bluetooth and Location before initializing app")
         
-        // After permissions are granted, re-check Bluetooth, Location, and Battery Optimization status
-        val currentBluetoothStatus = bluetoothStatusManager.checkBluetoothStatus()
-        val currentLocationStatus = locationStatusManager.checkLocationStatus()
+        if (showMeshPageIfNeeded()) return
+
         val currentBatteryOptimizationStatus = when {
             !batteryOptimizationManager.isBatteryOptimizationSupported() -> BatteryOptimizationStatus.NOT_SUPPORTED
             batteryOptimizationManager.isBatteryOptimizationDisabled() -> BatteryOptimizationStatus.DISABLED
@@ -542,20 +600,6 @@ class MainActivity : OrientationAwareActivity() {
         }
         
         when {
-            currentBluetoothStatus != BluetoothStatus.ENABLED -> {
-                // Bluetooth still disabled, but now we have permissions to enable it
-                Log.d("MainActivity", "Permissions granted, but Bluetooth still disabled. Showing Bluetooth enable screen.")
-                mainViewModel.updateBluetoothStatus(currentBluetoothStatus)
-                mainViewModel.updateOnboardingState(OnboardingState.BLUETOOTH_CHECK)
-                mainViewModel.updateBluetoothLoading(false)
-            }
-            currentLocationStatus != LocationStatus.ENABLED -> {
-                // Location services still disabled, but now we have permissions to enable it
-                Log.d("MainActivity", "Permissions granted, but Location services still disabled. Showing Location enable screen.")
-                mainViewModel.updateLocationStatus(currentLocationStatus)
-                mainViewModel.updateOnboardingState(OnboardingState.LOCATION_CHECK)
-                mainViewModel.updateLocationLoading(false)
-            }
             currentBatteryOptimizationStatus == BatteryOptimizationStatus.ENABLED -> {
                 // Battery optimization still enabled, show battery optimization screen
                 android.util.Log.d("MainActivity", "Permissions granted, but battery optimization still enabled. Showing battery optimization screen.")
@@ -564,8 +608,6 @@ class MainActivity : OrientationAwareActivity() {
                 mainViewModel.updateBatteryOptimizationLoading(false)
             }
             else -> {
-                // Both are enabled, proceed to app initialization
-                Log.d("MainActivity", "Both Bluetooth and Location services are enabled, proceeding to initialization")
                 mainViewModel.updateOnboardingState(OnboardingState.INITIALIZING)
                 initializeApp()
             }
@@ -671,15 +713,13 @@ class MainActivity : OrientationAwareActivity() {
                 if (!permissionManager.areAllPermissionsGranted()) {
                     val missing = permissionManager.getMissingPermissions()
                     Log.w("MainActivity", "Permissions revoked during initialization: $missing")
-                    handleOnboardingFailed("Some permissions were revoked. Please grant all permissions to continue.")
+                    showWithoutBluetooth()
                     return@launch
                 }
 
                 // Set up mesh service delegate and start services
                 meshService.delegate = chatViewModel
-                meshService.startServices()
-                
-                Log.d("MainActivity", "Mesh service started successfully")
+                if (permissionManager.isMeshDeclined) startDeclinedMeshIfPossible() else meshService.startServices()
                 
                 // Handle any notification intent
                 handleNotificationIntent(intent)
@@ -723,24 +763,8 @@ class MainActivity : OrientationAwareActivity() {
             // Reattach mesh delegate to new ChatViewModel instance after Activity recreation
             try { meshService.delegate = chatViewModel } catch (_: Exception) { }
 
-            // Check if Bluetooth was disabled while app was backgrounded
-            val currentBluetoothStatus = bluetoothStatusManager.checkBluetoothStatus()
-            if (currentBluetoothStatus != BluetoothStatus.ENABLED) {
-                Log.w("MainActivity", "Bluetooth disabled while app was backgrounded")
-                mainViewModel.updateBluetoothStatus(currentBluetoothStatus)
-                mainViewModel.updateOnboardingState(OnboardingState.BLUETOOTH_CHECK)
-                mainViewModel.updateBluetoothLoading(false)
-                return
-            }
-            
-            // Check if location services were disabled while app was backgrounded
-            val currentLocationStatus = locationStatusManager.checkLocationStatus()
-            if (currentLocationStatus != LocationStatus.ENABLED) {
-                Log.w("MainActivity", "Location services disabled while app was backgrounded")
-                mainViewModel.updateLocationStatus(currentLocationStatus)
-                mainViewModel.updateOnboardingState(OnboardingState.LOCATION_CHECK)
-                mainViewModel.updateLocationLoading(false)
-            }
+            // Bluetooth or location may have changed while the app was in the background
+            if (permissionManager.isMeshDeclined) startDeclinedMeshIfPossible() else showMeshPageIfNeeded()
         }
     }
     

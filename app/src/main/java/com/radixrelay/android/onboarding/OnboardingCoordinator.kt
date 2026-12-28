@@ -20,7 +20,7 @@ class OnboardingCoordinator(
     private val permissionManager: PermissionManager,
     private val onOnboardingComplete: () -> Unit,
     private val onBackgroundLocationRequired: () -> Unit,
-    private val onOnboardingFailed: (String) -> Unit
+    private val onMeshPermissionsDenied: () -> Unit
 ) {
 
     companion object {
@@ -29,6 +29,7 @@ class OnboardingCoordinator(
 
     private var permissionLauncher: ActivityResultLauncher<Array<String>>? = null
     private var backgroundLocationLauncher: ActivityResultLauncher<String>? = null
+    private var wereOptionalPermissionsRequested = false
 
     init {
         setupPermissionLauncher()
@@ -87,7 +88,8 @@ class OnboardingCoordinator(
         // Optional permissions (ask, but do not block if denied)
         val optionalToRequest = permissionManager
             .getOptionalPermissions()
-            .filter { !permissionManager.isPermissionGranted(it) }
+            .filter { !wereOptionalPermissionsRequested && !permissionManager.isPermissionGranted(it) }
+        wereOptionalPermissionsRequested = true
 
         val missingPermissions = (missingRequired + optionalToRequest).distinct()
 
@@ -114,11 +116,10 @@ class OnboardingCoordinator(
         }
 
         val allGranted = permissions.values.all { it }
-        val criticalPermissions = getCriticalPermissions()
-        val criticalGranted = criticalPermissions.all { permissions[it] == true }
+        val requiredGranted = permissionManager.areRequiredPermissionsGranted()
 
         when {
-            criticalGranted -> {
+            requiredGranted -> {
                 if (shouldRequestBackgroundLocation()) {
                     Log.d(TAG, "Foreground permissions granted; requesting background location next")
                     onBackgroundLocationRequired()
@@ -128,13 +129,13 @@ class OnboardingCoordinator(
                     Log.d(TAG, "All permissions granted successfully")
                     completeOnboarding()
                 } else {
-                    Log.d(TAG, "Critical permissions granted, can proceed with limited functionality")
+                    Log.d(TAG, "Required permissions granted, can proceed with limited functionality")
                     showPartialPermissionWarning(permissions)
                 }
             }
             else -> {
-                Log.d(TAG, "Critical permissions denied")
-                handlePermissionDenial(permissions)
+                Log.d(TAG, "Bluetooth or location permissions denied")
+                onMeshPermissionsDenied()
             }
         }
     }
@@ -177,15 +178,6 @@ class OnboardingCoordinator(
     }
 
     /**
-     * Get the list of critical permissions that are absolutely required
-     */
-    private fun getCriticalPermissions(): List<String> {
-        // For bitchat, Bluetooth and location permissions are critical
-        // Notifications are nice-to-have but not critical and are not included in getRequiredPermissions()
-        return permissionManager.getRequiredPermissions()
-    }
-
-    /**
      * Show warning when some permissions are granted but others are denied
      */
     private fun showPartialPermissionWarning(permissions: Map<String, Boolean>) {
@@ -203,29 +195,6 @@ class OnboardingCoordinator(
         // For now, we'll proceed anyway and let the user experience the limitations
         // In a production app, you might want to show a dialog explaining the limitations
         completeOnboarding()
-    }
-
-    /**
-     * Handle permission denial scenarios
-     */
-    private fun handlePermissionDenial(permissions: Map<String, Boolean>) {
-        val deniedCritical = permissions.filter { !it.value && getCriticalPermissions().contains(it.key) }
-        
-        if (deniedCritical.isNotEmpty()) {
-            val message = buildString {
-                append("Critical permissions were denied. bitchat requires these permissions to function:\n")
-                deniedCritical.keys.forEach { permission ->
-                    append("- ${getPermissionDisplayName(permission)}\n")
-                }
-                append("\nPlease grant these permissions in Settings to use bitchat.")
-            }
-            
-            Log.e(TAG, "Critical permissions denied: $deniedCritical")
-            onOnboardingFailed(message)
-        } else {
-            // Shouldn't happen given our logic above, but handle gracefully
-            completeOnboarding()
-        }
     }
 
     /**
