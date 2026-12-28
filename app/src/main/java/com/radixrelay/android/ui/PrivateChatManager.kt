@@ -335,7 +335,7 @@ class PrivateChatManager(
      * Send read receipts for all unread messages from a specific peer
      * Called when the user focuses on a private chat
      */
-    private fun sendReadReceiptsForPeer(peerID: String) {
+    fun sendReadReceiptsForPeer(peerID: String) {
         readReceipts.sendForUnread(state.getPrivateChatsValue()[peerID].orEmpty(), peerID)
 
         // Clear any locally tracked unread queue for this peer

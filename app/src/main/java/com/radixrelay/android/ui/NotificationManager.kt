@@ -64,6 +64,9 @@ class NotificationManager(
     
     // Track current view state
     @Volatile
+    private var isPrivateChatFocused = false
+
+    @Volatile
     private var currentPrivateChatPeer: String? = null
 
     @Volatile
@@ -125,6 +128,17 @@ class NotificationManager(
     }
 
     /**
+     * The open private chat has the focus unless something covers it, such as the notification
+     * shade or a dialog
+     */
+    fun setPrivateChatFocused(focused: Boolean) {
+        isPrivateChatFocused = focused
+    }
+
+    /** False if in doubt: a message that the user may not have seen must not count as read */
+    fun isPrivateChatVisible(): Boolean = !isAppInBackground && isPrivateChatFocused
+
+    /**
      * Update current private chat peer - affects notification logic
      */
     fun setCurrentPrivateChatPeer(peerID: String?) {
@@ -144,11 +158,8 @@ class NotificationManager(
      * Show a notification for a private message with proper grouping and state awareness
      */
     fun showPrivateMessageNotification(senderPeerID: String, senderNickname: String, messageContent: String) {
-        // Only show notifications if app is in background OR user is not viewing this specific chat
-        val shouldNotify = isAppInBackground || (!isAppInBackground && currentPrivateChatPeer != senderPeerID)
-        
-        if (!shouldNotify) {
-            Log.d(TAG, "Skipping notification - app in foreground and viewing chat with $senderNickname")
+        if (isPrivateChatVisible() && currentPrivateChatPeer == senderPeerID) {
+            Log.d(TAG, "Skipping notification - the user is viewing this chat")
             return
         }
 
@@ -805,13 +816,6 @@ class NotificationManager(
     fun getPendingNotificationCount(): Int {
         return pendingNotifications.values.sumOf { it.size } +
                pendingGeohashNotifications.values.sumOf { it.size }
-    }
-
-    /**
-     * Get app background state for reactive read receipts
-     */
-    fun getAppBackgroundState(): Boolean {
-        return isAppInBackground
     }
 
     /**

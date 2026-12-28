@@ -284,12 +284,12 @@ class MeshDelegateHandler(
      */
     private fun sendReadReceiptIfFocused(message: BitchatMessage) {
         // Get notification manager's focus state (mirror the notification logic)
-        val isAppInBackground = notificationManager.getAppBackgroundState()
+        val isChatVisible = notificationManager.isPrivateChatVisible()
         val currentPrivateChatPeer = notificationManager.getCurrentPrivateChatPeer()
         
         // Send read receipt if user is currently focused on this specific chat
         val senderPeerID = message.senderPeerID
-        val shouldSendReadReceipt = !isAppInBackground && senderPeerID != null && currentPrivateChatPeer == senderPeerID
+        val shouldSendReadReceipt = isChatVisible && senderPeerID != null && currentPrivateChatPeer == senderPeerID
         
             if (shouldSendReadReceipt) {
                 android.util.Log.d("MeshDelegateHandler", "Sending reactive read receipt for focused chat with $senderPeerID (message=${message.id})")
@@ -304,7 +304,7 @@ class MeshDelegateHandler(
                     }
                 } catch (_: Exception) { }
             } else {
-                android.util.Log.d("MeshDelegateHandler", "Skipping read receipt - chat not focused (background: $isAppInBackground, current peer: $currentPrivateChatPeer, sender: $senderPeerID)")
+                android.util.Log.d("MeshDelegateHandler", "Skipping read receipt - chat not focused (chat visible: $isChatVisible, current peer: $currentPrivateChatPeer, sender: $senderPeerID)")
             }
         }
     
