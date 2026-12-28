@@ -46,7 +46,6 @@ class BitchatApplication : Application() {
         // Initialize Geohash Registries for persistence
         try {
             com.radixrelay.android.nostr.GeohashAliasRegistry.initialize(this)
-            com.radixrelay.android.nostr.GeohashConversationRegistry.initialize(this)
         } catch (_: Exception) { }
 
         // Initialize mesh service preferences

@@ -22,6 +22,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.radixrelay.android.R
+import com.radixrelay.android.nostr.NostrChatKey
 
 /**
  * GeohashPeopleList - iOS-compatible component for displaying geohash participants
@@ -129,6 +130,7 @@ fun GeohashPeopleList(
                 counts
             }
             
+            val geohash = (selectedLocationChannel as? com.radixrelay.android.geohash.ChannelID.Location)?.channel?.geohash
             val firstID = orderedPeople.firstOrNull()?.id
             
             orderedPeople.forEach { person ->
@@ -136,7 +138,7 @@ fun GeohashPeopleList(
                     person = person,
                     isFirst = person.id == firstID,
                     isMe = myHex != null && person.id == myHex,
-                    hasUnreadDM = unreadPrivateMessages.contains("nostr_${person.id.take(16)}"),
+                    hasUnreadDM = geohash != null && NostrChatKey.forLocation(person.id, geohash) in unreadPrivateMessages,
                     isTeleported = person.id != myHex && viewModel.isPersonTeleported(person.id),
                     isMyTeleported = person.id == myHex && isTeleported,
                     nickname = nickname,

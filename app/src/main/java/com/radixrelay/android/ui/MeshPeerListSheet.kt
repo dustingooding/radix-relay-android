@@ -34,7 +34,7 @@ import com.radixrelay.android.core.ui.component.sheet.BitchatSheetTopBar
 import com.radixrelay.android.geohash.ChannelID
 import com.radixrelay.android.ui.theme.BASE_FONT_SIZE
 import com.radixrelay.android.nostr.GeohashAliasRegistry
-import com.radixrelay.android.nostr.GeohashConversationRegistry
+import com.radixrelay.android.nostr.NostrChatKey
 
 
 /**
@@ -783,14 +783,14 @@ fun PrivateChatSheet(
         if (lotlContact != null && isFingerprintContact) {
             lotlContact.displayName
         } else if (isNostrPeer) {
-            val gh = GeohashConversationRegistry.get(peerID) ?: "geohash"
+            val gh = NostrChatKey.geohashOf(peerID)
             val fullPubkey = GeohashAliasRegistry.get(peerID) ?: ""
             val name = if (fullPubkey.isNotEmpty()) {
-                viewModel.geohashViewModel.displayNameForGeohashConversation(fullPubkey, gh)
+                viewModel.geohashViewModel.displayNameForGeohashConversation(fullPubkey, gh.orEmpty())
             } else {
                 peerNicknames[peerID] ?: "unknown"
             }
-            "#$gh/@$name"
+            if (gh != null) "#$gh/@$name" else name
         } else {
             peerNicknames[peerID] ?: peerID.take(12)
         }

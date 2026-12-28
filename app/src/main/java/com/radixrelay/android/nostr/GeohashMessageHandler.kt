@@ -72,10 +72,6 @@ class GeohashMessageHandler(
                 
                 event.tags.find { it.size >= 2 && it[0] == "n" }?.let { repo.cacheNickname(event.pubkey, it[1]) }
                 event.tags.find { it.size >= 2 && it[0] == "t" && it[1] == "teleport" }?.let { repo.markTeleported(event.pubkey) }
-                // Register a geohash DM alias for this participant so MessageRouter can route DMs via Nostr
-                try {
-                    com.radixrelay.android.nostr.GeohashAliasRegistry.put("nostr_${event.pubkey.take(16)}", event.pubkey)
-                } catch (_: Exception) { }
 
                 // Stop here for presence events - they don't produce chat messages
                 if (event.kind == NostrKind.GEOHASH_PRESENCE) return@launch

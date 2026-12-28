@@ -2,6 +2,7 @@ package com.radixrelay.android.lotl
 
 import com.google.gson.Gson
 import com.radixrelay.android.identity.SecretStore
+import com.radixrelay.android.nostr.NostrChatKey
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,7 +27,7 @@ data class LotlContact(
     val conversationPubkey: String get() = accountPubkey ?: lotlPubkey
 
     /** Identifies the contact's chat in the UI */
-    val conversationKey: String get() = "nostr_${conversationPubkey.take(16)}"
+    val conversationKey: String get() = NostrChatKey.forAccount(conversationPubkey)
 
     val displayName: String get() = nickname ?: (fingerprint ?: lotlPubkey).take(12)
 

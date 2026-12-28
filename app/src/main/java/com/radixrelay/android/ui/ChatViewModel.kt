@@ -342,10 +342,7 @@ class ChatViewModel(
      */
     private fun ensureGeohashDMSubscriptionIfNeeded(convKey: String) {
         try {
-            val repoField = GeohashViewModel::class.java.getDeclaredField("repo")
-            repoField.isAccessible = true
-            val repo = repoField.get(geohashViewModel) as com.radixrelay.android.nostr.GeohashRepository
-            val gh = repo.getConversationGeohash(convKey)
+            val gh = com.radixrelay.android.nostr.NostrChatKey.geohashOf(convKey)
             if (!gh.isNullOrEmpty()) {
                 val subMgrField = GeohashViewModel::class.java.getDeclaredField("subscriptionManager")
                 subMgrField.isAccessible = true

@@ -236,8 +236,9 @@ class NostrDirectMessageHandler(
     )
 
     /** Lets the UI and [NostrTransport] find the sender again from the conversation key */
-    private fun registerConversation(senderPubkey: String): String {
-        val convKey = "nostr_${senderPubkey.take(16)}"
+    private fun registerConversation(senderPubkey: String, geohash: String = ""): String {
+        val convKey = if (geohash.isEmpty()) NostrChatKey.forAccount(senderPubkey)
+            else NostrChatKey.forLocation(senderPubkey, geohash)
         repo.putNostrKeyMapping(convKey, senderPubkey)
         GeohashAliasRegistry.put(convKey, senderPubkey)
         return convKey
@@ -283,12 +284,7 @@ class NostrDirectMessageHandler(
                     return@launch
                 }
 
-                val convKey = registerConversation(senderPubkey)
-                if (geohash.isNotEmpty()) {
-                    // Remember which geohash this conversation belongs to so we can subscribe on-demand
-                    repo.setConversationGeohash(convKey, geohash)
-                    GeohashConversationRegistry.set(convKey, geohash)
-                }
+                val convKey = registerConversation(senderPubkey, geohash)
 
                 // Ensure sender appears in geohash people list even if they haven't posted publicly yet
                 if (geohash.isNotEmpty()) {
@@ -304,7 +300,7 @@ class NostrDirectMessageHandler(
                 val senderNickname = repo.displayNameForNostrPubkeyUI(senderPubkey)
 
                 processNoisePayload(giftWrap.id, noisePayload, convKey, senderNickname, messageTimestamp) { type, messageID ->
-                    sendAck(type, messageID, senderPubkey, identity)
+                    sendAck(type, messageID, convKey, senderPubkey, identity)
                 }
 
             } catch (e: Exception) {
@@ -316,11 +312,13 @@ class NostrDirectMessageHandler(
     private fun sendAck(
         type: NoisePayloadType,
         messageID: String,
+        convKey: String,
         recipientPubkey: String,
         ourIdentity: NostrIdentity
     ) {
+        val usesLotl = lotl.findContact(recipientPubkey) != null
         when {
-            lotl.findContact(recipientPubkey) != null ->
+            nostrRoute(convKey, usesLotl) == NostrRoute.Lotl ->
                 nostrTransport.sendAckToLotlContact(type, messageID, recipientPubkey)
             type == NoisePayloadType.DELIVERED ->
                 nostrTransport.sendDeliveryAckGeohash(messageID, recipientPubkey, ourIdentity)

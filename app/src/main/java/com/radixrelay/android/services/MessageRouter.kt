@@ -3,7 +3,10 @@ package com.radixrelay.android.services
 import android.content.Context
 import android.util.Log
 import com.radixrelay.android.mesh.BluetoothMeshService
+import com.radixrelay.android.nostr.GeohashAliasRegistry
+import com.radixrelay.android.nostr.NostrRoute
 import com.radixrelay.android.nostr.NostrTransport
+import com.radixrelay.android.nostr.nostrRoute
 
 /**
  * Routes messages between BLE mesh and Nostr transports, matching iOS behavior.
@@ -55,22 +58,16 @@ class MessageRouter private constructor(
     }
 
     fun sendPrivate(content: String, toPeerID: String, recipientNickname: String, messageID: String) {
-        // First: if this is a geohash DM alias (nostr_<pub16>), route via Nostr using global registry
-        if (com.radixrelay.android.nostr.GeohashAliasRegistry.contains(toPeerID)) {
-            Log.d(TAG, "Routing PM via Nostr (geohash) to alias ${toPeerID.take(12)}… id=${messageID.take(8)}…")
-            val recipientHex = com.radixrelay.android.nostr.GeohashAliasRegistry.get(toPeerID)
-            if (recipientHex != null && nostr.isLotlContact(recipientHex)) {
-                nostr.sendPrivateMessage(content, toPeerID, recipientNickname, messageID)
-                return
+        val recipientHex = GeohashAliasRegistry.get(toPeerID)
+        if (recipientHex != null) {
+            Log.d(TAG, "Routing PM via Nostr to alias ${toPeerID.take(12)}… id=${messageID.take(8)}…")
+            when (val route = nostrRoute(toPeerID, nostr.isLotlContact(recipientHex))) {
+                NostrRoute.Lotl -> nostr.sendPrivateMessage(content, toPeerID, recipientNickname, messageID)
+                NostrRoute.Account -> nostr.sendPrivateMessageFromAccount(content, recipientHex, messageID)
+                is NostrRoute.Location ->
+                    nostr.sendPrivateMessageGeohash(content, recipientHex, messageID, route.geohash)
             }
-            if (recipientHex != null) {
-                // Resolve the conversation's source geohash, so we can send from anywhere
-                val sourceGeohash = com.radixrelay.android.nostr.GeohashConversationRegistry.get(toPeerID)
-
-                // If repository knows the source geohash, pass it so NostrTransport derives the correct identity
-                nostr.sendPrivateMessageGeohash(content, recipientHex, messageID, sourceGeohash)
-                return
-            }
+            return
         }
 
         val hasMesh = mesh.getPeerInfo(toPeerID)?.isConnected == true
@@ -87,25 +84,6 @@ class MessageRouter private constructor(
             q.add(Triple(content, recipientNickname, messageID))
             Log.d(TAG, "Initiating noise handshake after queueing PM for ${toPeerID.take(8)}…")
             mesh.initiateNoiseHandshake(toPeerID)
-        }
-    }
-
-    fun sendDeliveryAck(messageID: String, toPeerID: String) {
-        // Mesh delivery ACKs are sent by the receiver automatically.
-        // Only route via Nostr when mesh path isn't available or when this is a geohash alias
-        if (com.radixrelay.android.nostr.GeohashAliasRegistry.contains(toPeerID)) {
-            val recipientHex = com.radixrelay.android.nostr.GeohashAliasRegistry.get(toPeerID)
-            if (recipientHex != null && nostr.isLotlContact(recipientHex)) {
-                nostr.sendDeliveryAck(messageID, toPeerID)
-                return
-            }
-            if (recipientHex != null) {
-                nostr.sendDeliveryAckGeohash(messageID, recipientHex, try { com.radixrelay.android.nostr.NostrIdentityBridge.getCurrentNostrIdentity(context)!! } catch (_: Exception) { return })
-                return
-            }
-        }
-        if (!((mesh.getPeerInfo(toPeerID)?.isConnected == true) && mesh.hasEstablishedSession(toPeerID))) {
-            nostr.sendDeliveryAck(messageID, toPeerID)
         }
     }
 

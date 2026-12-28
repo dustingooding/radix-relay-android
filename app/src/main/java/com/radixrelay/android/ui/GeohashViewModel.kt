@@ -18,7 +18,7 @@ import com.radixrelay.android.nostr.NostrRelayManager
 import com.radixrelay.android.nostr.NostrSubscriptionManager
 import com.radixrelay.android.nostr.PoWPreferenceManager
 import com.radixrelay.android.nostr.GeohashAliasRegistry
-import com.radixrelay.android.nostr.GeohashConversationRegistry
+import com.radixrelay.android.nostr.NostrChatKey
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
@@ -165,7 +165,6 @@ class GeohashViewModel(
     fun panicReset() {
         repo.clearAll()
         GeohashAliasRegistry.clear()
-        GeohashConversationRegistry.clear()
         subscriptionManager.disconnect()
         NostrRelayManager.getInstance(getApplication()).run {
             clearQueuedEvents()
@@ -276,17 +275,11 @@ class GeohashViewModel(
     fun isPersonTeleported(pubkeyHex: String): Boolean = repo.isPersonTeleported(pubkeyHex)
 
     fun startGeohashDM(pubkeyHex: String, onStartPrivateChat: (String) -> Unit) {
-        val convKey = "nostr_${pubkeyHex.take(16)}"
+        val location = state.selectedLocationChannel.value as? com.radixrelay.android.geohash.ChannelID.Location ?: return
+        val convKey = NostrChatKey.forLocation(pubkeyHex, location.channel.geohash)
         repo.putNostrKeyMapping(convKey, pubkeyHex)
-        // Record the conversation's geohash using the currently selected location channel (if any)
-        val current = state.selectedLocationChannel.value
-        val gh = (current as? com.radixrelay.android.geohash.ChannelID.Location)?.channel?.geohash
-        if (!gh.isNullOrEmpty()) {
-            repo.setConversationGeohash(convKey, gh)
-            GeohashConversationRegistry.set(convKey, gh)
-        }
+        GeohashAliasRegistry.put(convKey, pubkeyHex)
         onStartPrivateChat(convKey)
-        Log.d(TAG, "🗨️ Started geohash DM with ${pubkeyHex} -> ${convKey} (geohash=${gh})")
     }
 
     fun getNostrKeyMapping(): Map<String, String> = repo.getNostrKeyMapping()
@@ -375,8 +368,6 @@ class GeohashViewModel(
                         id = dmSubId,
                         handler = { event -> dmHandler.onGiftWrap(event, geohash, dmIdentity) }
                     )
-                    // Also register alias in global registry for routing convenience
-                    GeohashAliasRegistry.put("nostr_${dmIdentity.publicKeyHex.take(16)}", dmIdentity.publicKeyHex)
                 }
             }
             null -> {
