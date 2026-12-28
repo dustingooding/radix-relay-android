@@ -11,10 +11,12 @@ import org.junit.rules.TemporaryFolder
 import uniffi.lotl.Lotl
 import uniffi.lotl.LotlConfig
 import uniffi.lotl.LotlException
+import uniffi.lotl.NostrAnnouncement
 import uniffi.lotl.NostrConfig
-import uniffi.lotl.NostrDecryptResult
-import uniffi.lotl.NostrUnwrapResult
-import uniffi.lotl.nostrTimestampJitterSeconds
+import uniffi.lotl.NostrPublishedBundle
+import uniffi.lotl.NostrReceiveResult
+import uniffi.lotl.NostrVersionRequirement
+import uniffi.lotl.ReceivedMessage
 
 class NostrSessionTest {
     @get:Rule
@@ -35,13 +37,22 @@ class NostrSessionTest {
     )
 
     private fun Lotl.meet(peer: Lotl): String =
-        processNostrBundle(peer.generateNostrBundle(nostr).payload, null, nostr)
+        processNostrBundle(readBundle(peer.announce()).payload, null, nostr)
+
+    private fun Lotl.announce(version: String = "0.6.0"): String =
+        announceNostrBundle(listOf(listOf("version", version)), nostr)
+
+    private fun Lotl.read(announcement: String): NostrAnnouncement =
+        readNostrAnnouncement(announcement, NostrVersionRequirement("version", "0.6.0"), nostr)
+
+    private fun Lotl.readBundle(announcement: String): NostrPublishedBundle =
+        (read(announcement) as NostrAnnouncement.Published).bundle
 
     private fun Lotl.wrap(fingerprint: String, text: String): String =
         wrapForNostr(fingerprint, text.toByteArray(), nostr)
 
-    private fun Lotl.receive(event: String): NostrDecryptResult =
-        (unwrapFromNostr(event, nostr) as NostrUnwrapResult.Message).message
+    private fun Lotl.receive(event: String): ReceivedMessage =
+        (receiveFromNostr(event, nostr) as NostrReceiveResult.Message).message
 
     @Test
     fun `strangers can hold a conversation`() {
@@ -54,14 +65,11 @@ class NostrSessionTest {
 
         assertArrayEquals("hello".toByteArray(), received.plaintext)
         assertEquals(alice.getFingerprint(), received.fingerprint)
-        assertTrue(received.isNewContact)
-        assertFalse(received.preKeyConsumed)
-        assertTrue(received.sentAtMs.toLong() in before..System.currentTimeMillis())
+        assertTrue(received.sentAtMs in before..System.currentTimeMillis())
 
         val answer = alice.receive(bob.wrap(received.fingerprint, "hi"))
 
         assertArrayEquals("hi".toByteArray(), answer.plaintext)
-        assertFalse(answer.isNewContact)
     }
 
     @Test
@@ -82,7 +90,7 @@ class NostrSessionTest {
         val event = alice.wrap(alice.meet(bob), "hello")
         bob.receive(event)
 
-        assertEquals(NostrUnwrapResult.AlreadyProcessed, bob.unwrapFromNostr(event, nostr))
+        assertEquals(NostrReceiveResult.AlreadyProcessed, bob.receiveFromNostr(event, nostr))
     }
 
     @Test
@@ -93,7 +101,7 @@ class NostrSessionTest {
 
         val event = alice.wrap(alice.meet(bob), "hello")
 
-        assertEquals(NostrUnwrapResult.NotLotl, carol.unwrapFromNostr(event, nostr))
+        assertEquals(NostrReceiveResult.NotLotl, carol.receiveFromNostr(event, nostr))
     }
 
     @Test
@@ -101,21 +109,49 @@ class NostrSessionTest {
         val alice = openPeer("alice")
         val note = alice.signNostrEvent(1u, emptyList(), "hello", nostr)
 
-        assertThrows(LotlException::class.java) { alice.unwrapFromNostr(note, nostr) }
+        assertThrows(LotlException::class.java) { alice.receiveFromNostr(note, nostr) }
     }
 
     @Test
-    fun `bundle reveals its owner's fingerprint without adding a contact`() {
+    fun `announcement reveals its owner's fingerprint without adding a contact`() {
         val alice = openPeer("alice")
         val bob = openPeer("bob")
-        val bundle = bob.generateNostrBundle(nostr).payload
 
-        assertEquals(bob.getFingerprint(), alice.fingerprintFromNostrBundle(bundle, nostr))
+        val bundle = alice.readBundle(bob.announce())
 
+        assertEquals(bob.getFingerprint(), bundle.fingerprint)
+        assertEquals(bob.nostrPublicKey(nostr), bundle.author)
         assertTrue(alice.listContacts().isEmpty())
-        assertThrows(LotlException::class.java) {
-            alice.fingerprintFromNostrBundle(byteArrayOf(1, 2, 3), nostr)
-        }
+    }
+
+    @Test
+    fun `withdrawn, incompatible and older announcements offer no bundle`() {
+        val alice = openPeer("alice")
+        val bob = openPeer("bob")
+        val author = bob.nostrPublicKey(nostr)
+        val first = bob.announce()
+        val old = bob.announce(version = "0.5.0")
+        val withdrawal = bob.withdrawNostrBundle(listOf(listOf("version", "0.6.0")), nostr)
+
+        assertTrue(alice.read(first) is NostrAnnouncement.Published)
+        assertEquals(NostrAnnouncement.Incompatible(author, "0.5.0"), alice.read(old))
+        assertEquals(NostrAnnouncement.Withdrawn(author), alice.read(withdrawal))
+        assertEquals(NostrAnnouncement.Irrelevant, alice.read(first))
+        assertEquals(NostrAnnouncement.Irrelevant, bob.read(first))
+    }
+
+    @Test
+    fun `received message stays stored until it is deleted`() {
+        val alice = openPeer("alice")
+        val bob = openPeer("bob")
+        val received = bob.receive(alice.wrap(alice.meet(bob), "hello"))
+        bob.close()
+
+        val reopened = openPeer("bob")
+        assertEquals(received.historyId, reopened.receivedMessages().single().historyId)
+
+        reopened.deleteMessage(received.historyId)
+        assertTrue(reopened.receivedMessages().isEmpty())
     }
 
     @Test
@@ -123,7 +159,7 @@ class NostrSessionTest {
         val alice = openPeer("alice")
         val bob = openPeer("bob")
 
-        val fingerprint = alice.addContactFromNostrBundle(bob.generateNostrBundle(nostr).payload, null, nostr)
+        val fingerprint = alice.addContactFromNostrBundle(alice.readBundle(bob.announce()).payload, null, nostr)
 
         assertEquals(bob.nostrPublicKey(nostr), alice.getPeerNostrPubkey(fingerprint))
         assertFalse(alice.hasSession(fingerprint))
@@ -140,8 +176,13 @@ class NostrSessionTest {
     }
 
     @Test
-    fun `timestamp jitter is two days`() {
-        assertEquals(2uL * 24u * 60u * 60u, nostrTimestampJitterSeconds())
+    fun `subscription starts two days before the last sync`() {
+        val alice = openPeer("alice")
+        assertEquals(null, alice.nostrSubscriptionStart())
+
+        alice.recordNostrSync(1_700_000_000u)
+
+        assertEquals(1_700_000_000uL - 2uL * 24u * 60u * 60u, alice.nostrSubscriptionStart())
     }
 
     @Test
@@ -157,9 +198,9 @@ class NostrSessionTest {
     fun `several strangers can use one published bundle`() {
         val alice = openPeer("alice")
         val strangers = listOf(openPeer("bob"), openPeer("carol"))
-        val aliceBundle = alice.generateNostrBundle(nostr).payload
+        val aliceBundle = alice.announce()
 
-        val firstMessages = strangers.map { it.wrap(it.processNostrBundle(aliceBundle, null, nostr), "hello") }
+        val firstMessages = strangers.map { it.wrap(it.processNostrBundle(it.readBundle(aliceBundle).payload, null, nostr), "hello") }
 
         strangers.zip(firstMessages).forEach { (stranger, message) ->
             val received = alice.receive(message)

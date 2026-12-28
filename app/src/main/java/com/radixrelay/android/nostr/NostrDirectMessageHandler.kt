@@ -108,18 +108,18 @@ class NostrDirectMessageHandler(
     private suspend fun onLotlMessage(receipt: LotlReceipt.Message) {
         val senderPubkey = receipt.contact.conversationPubkey
         if (dataManager.isGeohashUserBlocked(senderPubkey)) {
-            lotl.forget(receipt.eventID)
+            lotl.forget(receipt.historyID)
             return
         }
 
         val payload = EmbeddedPacket.decode(receipt.text)
-        val messageID = EmbeddedPacket.shownMessageID(receipt.eventID, payload)
+        val messageID = EmbeddedPacket.shownMessageID(receipt.messageID, payload)
         if (messageID == null) {
             handleLotlPayload(receipt, payload)
-            lotl.forget(receipt.eventID)
+            lotl.forget(receipt.historyID)
             return
         }
-        lotl.keepUntilRead(receipt.eventID, messageID)
+        lotl.keepUntilRead(receipt.historyID, messageID)
         if (!isInChat(messageID)) handleLotlPayload(receipt, payload)
     }
 
@@ -135,7 +135,7 @@ class NostrDirectMessageHandler(
         val sentAt = Date(receipt.sentAtMs)
 
         if (payload == null) {
-            val message = privateMessage(receipt.eventID, receipt.text, convKey, senderNickname, sentAt)
+            val message = privateMessage(receipt.messageID, receipt.text, convKey, senderNickname, sentAt)
             withContext(Dispatchers.Main) { inbox.receive(message) }
             return
         }
@@ -143,7 +143,7 @@ class NostrDirectMessageHandler(
             val content = PrivateMessagePacket.decode(payload.data)?.content ?: return
             if (updateFavorite(content, senderPubkey)) return
         }
-        processNoisePayload(receipt.eventID, payload, convKey, senderNickname, sentAt) { type, messageID ->
+        processNoisePayload(receipt.messageID, payload, convKey, senderNickname, sentAt) { type, messageID ->
             nostrTransport.sendAckToLotlContact(type, messageID, senderPubkey)
         }
     }

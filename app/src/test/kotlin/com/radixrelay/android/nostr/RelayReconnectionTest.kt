@@ -1,11 +1,15 @@
 package com.radixrelay.android.nostr
 
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
@@ -36,6 +40,7 @@ class RelayReconnectionTest {
         fun open() = listener.onOpen(this, response(101))
 
         fun accept(event: NostrEvent) = listener.onMessage(this, """["OK","${event.id}",true,""]""")
+        fun endStoredEvents(subscription: String) = listener.onMessage(this, """["EOSE","$subscription"]""")
         fun timesSent(event: NostrEvent) = sentText.count { event.id in it }
         fun finishClosing() = listener.onClosed(this, 1000, "")
         fun fail(error: Throwable) = listener.onFailure(this, error, null)
@@ -60,7 +65,8 @@ class RelayReconnectionTest {
         },
         scope = backgroundScope,
         random = FixedRandom(randomFraction),
-        clockMs = { currentTime }
+        clockMs = { currentTime },
+        unixTimeMs = { START_UNIX_TIME_MS + currentTime }
     )
 
     private class FixedRandom(private val fraction: Double) : Random() {
@@ -352,6 +358,30 @@ class RelayReconnectionTest {
     }
 
     @Test
+    fun `end of stored events tells when the subscription was opened on that connection`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val manager = connectedRelayManager()
+        val openedAt = mutableListOf<Long>()
+        val firstOpening = START_UNIX_TIME_MS + currentTime
+        manager.subscribe(NostrFilter(), "messages", handler = {}, onEndOfStoredEvents = openedAt::add)
+        runCurrent()
+
+        advanceTimeBy(5_000)
+        sockets.single().endStoredEvents("messages")
+        runCurrent()
+        sockets.single().fail(IOException())
+        waitForRetry()
+        val secondOpening = START_UNIX_TIME_MS + currentTime
+        sockets.last().open()
+        advanceTimeBy(5_000)
+        sockets.last().endStoredEvents("messages")
+        runCurrent()
+
+        assertEquals(listOf(firstOpening, secondOpening), openedAt)
+        Dispatchers.resetMain()
+    }
+
+    @Test
     fun `farewell goes only to open connections and is not kept`() = runTest {
         val relays = relayManager()
         relays.sendOnceIfConnected(event, NostrRelayManager.defaultRelays())
@@ -377,5 +407,6 @@ class RelayReconnectionTest {
         )
 
         const val LONGEST_RETRY_DELAY_MS = 375_000L
+        const val START_UNIX_TIME_MS = 1_800_000_000_000L
     }
 }

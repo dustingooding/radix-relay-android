@@ -1,11 +1,8 @@
 #[cfg(feature = "nostr")]
-mod unread;
-
+use lotl::message_history::{self, StoredMessage};
 #[cfg(feature = "nostr")]
 use nostr::JsonUtil;
 use std::sync::{Arc, Mutex};
-#[cfg(feature = "nostr")]
-use unread::UnreadMessage;
 use tokio::runtime::Runtime;
 
 // Wrapper types for FFI boundary
@@ -107,65 +104,83 @@ impl From<NostrConfig> for lotl::integrations::nostr::NostrConfig {
     }
 }
 
+/// Oldest app version whose bundles we can use
 #[cfg(feature = "nostr")]
-pub struct NostrBundleInfo {
-    pub payload: Vec<u8>,
-    pub signed_pre_key_id: u32,
-    pub kyber_pre_key_id: u32,
+pub struct NostrVersionRequirement {
+    pub tag: String,
+    pub minimum: String,
 }
 
 #[cfg(feature = "nostr")]
-impl From<lotl::NostrBundleInfo> for NostrBundleInfo {
-    fn from(bundle: lotl::NostrBundleInfo) -> Self {
-        NostrBundleInfo {
-            payload: bundle.bytes,
-            signed_pre_key_id: bundle.signed_pre_key_id,
-            kyber_pre_key_id: bundle.kyber_pre_key_id,
+impl From<NostrVersionRequirement> for lotl::NostrVersionRequirement {
+    fn from(requirement: NostrVersionRequirement) -> Self {
+        Self { tag: requirement.tag, minimum: requirement.minimum }
+    }
+}
+
+/// Bundle that was published by its owner
+#[cfg(feature = "nostr")]
+pub struct NostrPublishedBundle {
+    pub author: String,
+    pub fingerprint: String,
+    pub payload: Vec<u8>,
+}
+
+#[cfg(feature = "nostr")]
+pub enum NostrAnnouncement {
+    Published { bundle: NostrPublishedBundle },
+    Withdrawn { author: String },
+    Incompatible { author: String, version: Option<String> },
+    /// Holds nothing to act on: replaced by a later one, our own, or not a bundle at all
+    Irrelevant,
+}
+
+#[cfg(feature = "nostr")]
+impl From<lotl::NostrAnnouncement> for NostrAnnouncement {
+    fn from(announcement: lotl::NostrAnnouncement) -> Self {
+        use lotl::NostrAnnouncement as Source;
+        match announcement {
+            Source::Published(bundle) => Self::Published {
+                bundle: NostrPublishedBundle {
+                    author: bundle.author,
+                    fingerprint: bundle.fingerprint,
+                    payload: bundle.bytes,
+                },
+            },
+            Source::Withdrawn { author } => Self::Withdrawn { author },
+            Source::Incompatible { author, version } => Self::Incompatible { author, version },
+            Source::Outdated | Source::Ours | Source::NotLotl => Self::Irrelevant,
         }
     }
 }
 
+/// Message in lotl's history, where it stays until [`Lotl::delete_message`]
 #[cfg(feature = "nostr")]
-pub struct NostrDecryptResult {
+pub struct ReceivedMessage {
+    pub history_id: i64,
     pub fingerprint: String,
     pub plaintext: Vec<u8>,
-    pub pre_key_consumed: bool,
-    pub is_new_contact: bool,
-    /// Sender's own claim, in milliseconds since the Unix epoch
-    pub sent_at_ms: u64,
+    /// Sender's own claim, in milliseconds since the Unix epoch, but never later than its arrival
+    pub sent_at_ms: i64,
 }
 
 #[cfg(feature = "nostr")]
-impl From<lotl::NostrDecryptResult> for NostrDecryptResult {
-    fn from(result: lotl::NostrDecryptResult) -> Self {
-        NostrDecryptResult {
-            fingerprint: result.fingerprint,
-            plaintext: result.plaintext,
-            pre_key_consumed: result.pre_key_consumed,
-            is_new_contact: result.is_new_contact,
-            sent_at_ms: result.sent_at_ms,
+impl From<StoredMessage> for ReceivedMessage {
+    fn from(message: StoredMessage) -> Self {
+        Self {
+            history_id: message.id,
+            fingerprint: message.fingerprint,
+            plaintext: message.plaintext,
+            sent_at_ms: message.timestamp,
         }
     }
 }
 
 #[cfg(feature = "nostr")]
-pub enum NostrUnwrapResult {
-    Message { message: NostrDecryptResult },
+pub enum NostrReceiveResult {
+    Message { message: ReceivedMessage, pre_key_consumed: bool },
     AlreadyProcessed,
     NotLotl,
-}
-
-#[cfg(feature = "nostr")]
-impl From<lotl::NostrUnwrapResult> for NostrUnwrapResult {
-    fn from(result: lotl::NostrUnwrapResult) -> Self {
-        match result {
-            lotl::NostrUnwrapResult::Message(message) => {
-                NostrUnwrapResult::Message { message: message.into() }
-            }
-            lotl::NostrUnwrapResult::AlreadyProcessed => NostrUnwrapResult::AlreadyProcessed,
-            lotl::NostrUnwrapResult::NotLotl => NostrUnwrapResult::NotLotl,
-        }
-    }
 }
 
 pub struct Lotl {
@@ -183,8 +198,6 @@ impl Lotl {
 
         let lotl_config = config.try_into()?;
         let inner = runtime.block_on(async { lotl::Lotl::new(lotl_config).await })?;
-        #[cfg(feature = "nostr")]
-        unread::create_table(&inner)?;
 
         Ok(Self { inner: Arc::new(Mutex::new(inner)), runtime })
     }
@@ -299,22 +312,56 @@ impl Lotl {
         Ok(lotl.get_peer_nostr_pubkey(&fingerprint)?)
     }
 
+    /// Returns the signed event that publishes a new bundle, as JSON
     #[cfg(feature = "nostr")]
-    pub fn generate_nostr_bundle(&self, config: NostrConfig) -> Result<NostrBundleInfo, LotlError> {
+    pub fn announce_nostr_bundle(
+        &self,
+        app_tags: Vec<Vec<String>>,
+        config: NostrConfig,
+    ) -> Result<String, LotlError> {
         let mut lotl = self.inner.lock().unwrap();
-        let bundle = self.runtime.block_on(lotl.generate_nostr_bundle(&config.into()))?;
-        Ok(bundle.into())
+        let announcement =
+            self.runtime.block_on(lotl.announce_nostr_bundle(&app_tags, &config.into()))?;
+        Ok(announcement.event_json)
     }
 
-    /// Verifies a bundle and returns its owner's fingerprint, without storing anything
+    /// Returns the signed event that withdraws our bundle, as JSON
     #[cfg(feature = "nostr")]
-    pub fn fingerprint_from_nostr_bundle(
+    pub fn withdraw_nostr_bundle(
         &self,
-        bundle: Vec<u8>,
+        app_tags: Vec<Vec<String>>,
         config: NostrConfig,
     ) -> Result<String, LotlError> {
         let lotl = self.inner.lock().unwrap();
-        Ok(lotl.fingerprint_from_nostr_bundle(&bundle, &config.into())?)
+        Ok(lotl.withdraw_nostr_bundle(&app_tags, &config.into())?)
+    }
+
+    /// Call for every event that a relay accepts. Other events than our bundles are ignored.
+    #[cfg(feature = "nostr")]
+    pub fn record_nostr_announcement_accepted(&self, event_id: String) -> Result<(), LotlError> {
+        let lotl = self.inner.lock().unwrap();
+        Ok(lotl.record_nostr_announcement_accepted(&event_id)?)
+    }
+
+    /// Whether a relay has accepted a bundle that holds our newest keys
+    #[cfg(feature = "nostr")]
+    pub fn is_nostr_bundle_current(&self, config: NostrConfig) -> Result<bool, LotlError> {
+        let lotl = self.inner.lock().unwrap();
+        Ok(lotl.is_nostr_bundle_current(&config.into())?)
+    }
+
+    /// Verifies an announcement and remembers it, so that relays cannot bring back an older one
+    #[cfg(feature = "nostr")]
+    pub fn read_nostr_announcement(
+        &self,
+        event_json: String,
+        required_version: NostrVersionRequirement,
+        config: NostrConfig,
+    ) -> Result<NostrAnnouncement, LotlError> {
+        let lotl = self.inner.lock().unwrap();
+        let announcement =
+            lotl.read_nostr_announcement(&event_json, &required_version.into(), &config.into())?;
+        Ok(announcement.into())
     }
 
     /// Verifies a bundle and stores its owner's keys, without opening a session
@@ -354,50 +401,55 @@ impl Lotl {
             .block_on(lotl.wrap_for_nostr(&fingerprint, &plaintext, &config.into()))?)
     }
 
-    /// Opens an event and keeps its message in the database until [`Self::delete_unread_message`]
-    ///
-    /// An event can be opened only once. Both steps therefore happen together or not at all: if the
-    /// app dies in between, the event counts as unopened, and a relay can deliver it again.
+    /// Decrypts an event and stores its message, both or neither
     #[cfg(feature = "nostr")]
-    pub fn unwrap_from_nostr(
+    pub fn receive_from_nostr(
         &self,
         event_json: String,
         config: NostrConfig,
-    ) -> Result<NostrUnwrapResult, LotlError> {
+    ) -> Result<NostrReceiveResult, LotlError> {
         let mut lotl = self.inner.lock().unwrap();
-        let config = config.into();
-        unread::in_transaction(&mut lotl, |lotl| {
-            let result = self.runtime.block_on(lotl.unwrap_from_nostr(&event_json, &config))?;
-            if let lotl::NostrUnwrapResult::Message(message) = &result {
-                unread::store(lotl, &event_id(&event_json)?, message)?;
+        let result = self.runtime.block_on(lotl.receive_from_nostr(&event_json, &config.into()))?;
+        Ok(match result {
+            lotl::NostrReceiveResult::Message { history_id, message } => {
+                let connection = lotl.connection();
+                let stored = message_history::get_message(&connection.lock().unwrap(), history_id)?;
+                NostrReceiveResult::Message {
+                    message: stored.into(),
+                    pre_key_consumed: message.pre_key_consumed,
+                }
             }
-            Ok(result.into())
+            lotl::NostrReceiveResult::AlreadyProcessed => NostrReceiveResult::AlreadyProcessed,
+            lotl::NostrReceiveResult::NotLotl => NostrReceiveResult::NotLotl,
         })
     }
 
-    /// Returns the messages that were not deleted yet, oldest first
+    /// Returns the received messages that were not deleted yet, in the order in which they arrived
     #[cfg(feature = "nostr")]
-    pub fn unread_messages(&self) -> Result<Vec<UnreadMessage>, LotlError> {
-        unread::all(&self.inner.lock().unwrap())
+    pub fn received_messages(&self) -> Result<Vec<ReceivedMessage>, LotlError> {
+        let connection = self.inner.lock().unwrap().connection();
+        let messages = message_history::get_received_messages(&connection.lock().unwrap())?;
+        Ok(messages.into_iter().map(ReceivedMessage::from).collect())
     }
 
     #[cfg(feature = "nostr")]
-    pub fn delete_unread_message(&self, event_id: String) -> Result<(), LotlError> {
-        unread::delete(&self.inner.lock().unwrap(), &event_id)
+    pub fn delete_message(&self, history_id: i64) -> Result<(), LotlError> {
+        let connection = self.inner.lock().unwrap().connection();
+        let result = message_history::delete_message(&connection.lock().unwrap(), history_id);
+        Ok(result?)
     }
-}
 
-#[cfg(feature = "nostr")]
-fn event_id(event_json: &str) -> Result<String, LotlError> {
-    let event = nostr::Event::from_json(event_json)
-        .map_err(|e| LotlError::Error(format!("Invalid Nostr event: {e}")))?;
-    Ok(event.id.to_hex())
-}
+    /// Records when a subscription was opened whose stored events have all arrived, in seconds
+    #[cfg(feature = "nostr")]
+    pub fn record_nostr_sync(&self, subscribed_at: u64) -> Result<(), LotlError> {
+        Ok(self.inner.lock().unwrap().record_nostr_sync(subscribed_at)?)
+    }
 
-/// How far before the last connection a message subscription must start
-#[cfg(feature = "nostr")]
-pub fn nostr_timestamp_jitter_seconds() -> u64 {
-    lotl::integrations::nostr::NOSTR_TIMESTAMP_JITTER.as_secs()
+    /// `since` for the next message subscription in seconds, or `None` to ask for everything
+    #[cfg(feature = "nostr")]
+    pub fn nostr_subscription_start(&self) -> Result<Option<u64>, LotlError> {
+        Ok(self.inner.lock().unwrap().nostr_subscription_start()?)
+    }
 }
 
 pub fn lib_name() -> String {

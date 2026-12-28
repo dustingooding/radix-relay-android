@@ -1,7 +1,6 @@
 namespace lotl {
   string lib_name();
   string lib_version();
-  u64 nostr_timestamp_jitter_seconds();
   [Throws=LotlError]
   bytes bundle_identity_key(bytes bundle_bytes);
   [Throws=LotlError]
@@ -39,30 +38,35 @@ dictionary NostrConfig {
   string bundle_tag;
 };
 
-dictionary NostrBundleInfo {
+dictionary NostrVersionRequirement {
+  string tag;
+  string minimum;
+};
+
+dictionary NostrPublishedBundle {
+  string author;
+  string fingerprint;
   bytes payload;
-  u32 signed_pre_key_id;
-  u32 kyber_pre_key_id;
-};
-
-dictionary NostrDecryptResult {
-  string fingerprint;
-  bytes plaintext;
-  boolean pre_key_consumed;
-  boolean is_new_contact;
-  u64 sent_at_ms;
-};
-
-dictionary UnreadMessage {
-  string event_id;
-  string fingerprint;
-  bytes plaintext;
-  u64 sent_at_ms;
 };
 
 [Enum]
-interface NostrUnwrapResult {
-  Message(NostrDecryptResult message);
+interface NostrAnnouncement {
+  Published(NostrPublishedBundle bundle);
+  Withdrawn(string author);
+  Incompatible(string author, string? version);
+  Irrelevant();
+};
+
+dictionary ReceivedMessage {
+  i64 history_id;
+  string fingerprint;
+  bytes plaintext;
+  i64 sent_at_ms;
+};
+
+[Enum]
+interface NostrReceiveResult {
+  Message(ReceivedMessage message, boolean pre_key_consumed);
   AlreadyProcessed();
   NotLotl();
 };
@@ -116,10 +120,19 @@ interface Lotl {
   string? get_peer_nostr_pubkey(string fingerprint);
 
   [Throws=LotlError]
-  NostrBundleInfo generate_nostr_bundle(NostrConfig config);
+  string announce_nostr_bundle(sequence<sequence<string>> app_tags, NostrConfig config);
 
   [Throws=LotlError]
-  string fingerprint_from_nostr_bundle(bytes bundle, NostrConfig config);
+  string withdraw_nostr_bundle(sequence<sequence<string>> app_tags, NostrConfig config);
+
+  [Throws=LotlError]
+  void record_nostr_announcement_accepted(string event_id);
+
+  [Throws=LotlError]
+  boolean is_nostr_bundle_current(NostrConfig config);
+
+  [Throws=LotlError]
+  NostrAnnouncement read_nostr_announcement(string event_json, NostrVersionRequirement required_version, NostrConfig config);
 
   [Throws=LotlError]
   string add_contact_from_nostr_bundle(bytes bundle, string? alias, NostrConfig config);
@@ -131,11 +144,17 @@ interface Lotl {
   string wrap_for_nostr(string fingerprint, bytes plaintext, NostrConfig config);
 
   [Throws=LotlError]
-  NostrUnwrapResult unwrap_from_nostr(string event_json, NostrConfig config);
+  NostrReceiveResult receive_from_nostr(string event_json, NostrConfig config);
 
   [Throws=LotlError]
-  sequence<UnreadMessage> unread_messages();
+  sequence<ReceivedMessage> received_messages();
 
   [Throws=LotlError]
-  void delete_unread_message(string event_id);
+  void delete_message(i64 history_id);
+
+  [Throws=LotlError]
+  void record_nostr_sync(u64 subscribed_at);
+
+  [Throws=LotlError]
+  u64? nostr_subscription_start();
 };

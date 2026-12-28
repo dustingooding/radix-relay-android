@@ -6,26 +6,26 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * Deletes stored messages when the user has read them.
  *
- * @param forget deletes the message that came with the given event
+ * @param forget deletes the message from lotl's history
  */
 class UnreadLotlMessages(
     private val seenMessages: SeenMessageStore,
-    private val forget: (eventID: String) -> Unit
+    private val forget: (historyID: Long) -> Unit
 ) {
-    private val events = ConcurrentHashMap<String, Set<String>>()
+    private val historyIDs = ConcurrentHashMap<String, Set<Long>>()
 
     init {
         seenMessages.onRead = ::onRead
     }
 
-    fun keepUntilRead(eventID: String, messageID: String) {
-        events.merge(messageID, setOf(eventID), Set<String>::plus)
+    fun keepUntilRead(historyID: Long, messageID: String) {
+        historyIDs.merge(messageID, setOf(historyID), Set<Long>::plus)
         if (seenMessages.hasRead(messageID)) onRead(messageID)
     }
 
-    fun clear() = events.clear()
+    fun clear() = historyIDs.clear()
 
     private fun onRead(messageID: String) {
-        events.remove(messageID)?.forEach(forget)
+        historyIDs.remove(messageID)?.forEach(forget)
     }
 }

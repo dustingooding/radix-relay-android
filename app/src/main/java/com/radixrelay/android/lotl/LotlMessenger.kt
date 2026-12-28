@@ -7,9 +7,10 @@ import com.radixrelay.android.nostr.NostrKind
 import kotlinx.coroutines.flow.StateFlow
 import uniffi.lotl.Lotl
 import uniffi.lotl.LotlException
-import uniffi.lotl.NostrUnwrapResult
-import uniffi.lotl.nostrTimestampJitterSeconds
-import java.util.Base64
+import uniffi.lotl.NostrAnnouncement
+import uniffi.lotl.NostrPublishedBundle
+import uniffi.lotl.NostrReceiveResult
+import uniffi.lotl.ReceivedMessage
 
 /** What a [LotlMessenger] needs from the app around it */
 interface LotlEnvironment {
@@ -25,26 +26,27 @@ interface LotlEnvironment {
     /** Replaces the authors whose prekey bundles are delivered to [LotlMessenger.onBundle] */
     fun watchBundles(authors: List<String>)
 
-    /** The published bundle holds an old or used key, so [LotlMessenger.publishBundle] should run soon */
+    /** The published bundle holds a used key, so [LotlMessenger.publishBundle] should run soon */
     fun onBundleStale()
 
     /** A relay has accepted the message */
     fun onSent(messageID: String)
 
     fun onSendFailed(messageID: String, reason: String)
-
-    fun currentTimeMillis(): Long
 }
 
 sealed class LotlReceipt {
-    /** Stays stored until [LotlMessenger.forget] is called with its [eventID] */
+    /** Stays stored until [LotlMessenger.forget] is called with its [historyID] */
     data class Message(
-        val eventID: String,
+        val historyID: Long,
         val contact: LotlContact,
         val fingerprint: String,
         val text: String,
         val sentAtMs: Long
-    ) : LotlReceipt()
+    ) : LotlReceipt() {
+        /** Identifies the message in its chat, also after a wipe, when history IDs start again */
+        val messageID: String get() = "lotl-$historyID-$sentAtMs"
+    }
 
     /** Belongs to lotl, but holds nothing to show */
     object Nothing : LotlReceipt()
@@ -94,7 +96,7 @@ class LotlMessenger(
         open()
         if (isStarted) return
         isStarted = true
-        maintainKeys()
+        lotl?.performKeyMaintenance()
         publishBundle()
         sendWaiting()
     }
@@ -134,7 +136,6 @@ class LotlMessenger(
         lotl = null
         isStarted = false
         contacts.clear()
-        secrets.remove(CAUGHT_UP_KEY)
         database.delete()
         return withdrawal
     }
@@ -145,33 +146,34 @@ class LotlMessenger(
     @Synchronized
     fun publishBundle() {
         val lotl = lotl ?: return
-        val bundle = lotl.generateNostrBundle(RadixProtocol.NOSTR_CONFIG).payload
-        environment.publish(signAnnouncement(lotl, Base64.getEncoder().encodeToString(bundle)))
+        environment.publish(parse(lotl.announceNostrBundle(announcementTags(lotl), RadixProtocol.NOSTR_CONFIG)))
     }
 
-    /** An empty bundle replaces the one that relays hold. Failing to sign it must not stop a wipe. */
+    /** Failing to sign the withdrawal must not stop a wipe */
     private fun signWithdrawal(lotl: Lotl): NostrEvent? = try {
-        signAnnouncement(lotl, "")
+        parse(lotl.withdrawNostrBundle(announcementTags(lotl), RadixProtocol.NOSTR_CONFIG))
     } catch (e: Exception) {
         Log.w(TAG, "Could not withdraw our bundle: ${e.message}")
         null
     }
 
-    private fun signAnnouncement(lotl: Lotl, content: String): NostrEvent {
-        val timestamp = environment.currentTimeMillis() / 1000
-        val tags = listOf(
-            listOf("d", RadixProtocol.BUNDLE_TAG),
-            listOf("rdx", lotl.getFingerprint()),
-            listOf("radix_version", RadixProtocol.VERSION),
-            listOf("bundle_timestamp", timestamp.toString())
-        )
-        return sign(lotl, tags, content)
-    }
+    /** Released desktop apps ignore announcements without a version, also withdrawals */
+    private fun announcementTags(lotl: Lotl) = listOf(
+        listOf("rdx", lotl.getFingerprint()),
+        listOf(RadixProtocol.VERSION_TAG, RadixProtocol.VERSION),
+        listOf("bundle_timestamp", (System.currentTimeMillis() / 1000).toString())
+    )
 
+    /**
+     * Rotates keys that are due.
+     *
+     * @return whether [publishBundle] must be called, because no relay has accepted our newest keys
+     */
     @Synchronized
-    fun maintainKeys() {
-        val result = lotl?.performKeyMaintenance() ?: return
-        if (result.signedPreKeyRotated || result.kyberPreKeyRotated) environment.onBundleStale()
+    fun maintainKeys(): Boolean {
+        val lotl = lotl ?: return false
+        lotl.performKeyMaintenance()
+        return !lotl.isNostrBundleCurrent(RadixProtocol.NOSTR_CONFIG)
     }
 
     // MARK: - Contacts
@@ -242,7 +244,8 @@ class LotlMessenger(
     private fun addDiscoveredContact(fingerprint: String): String? {
         val lotl = lotl ?: return null
         val bundle = directory.findByFingerprint(fingerprint) ?: return null
-        return contacts.add(findOwner(lotl, bundle), fingerprint).lotlPubkey
+        lotl.addContactFromNostrBundle(bundle.payload, null, RadixProtocol.NOSTR_CONFIG)
+        return contacts.add(bundle.author, fingerprint).lotlPubkey
     }
 
     /** Opens sessions from the bundles we have, and asks relays for the others */
@@ -260,53 +263,36 @@ class LotlMessenger(
     @Synchronized
     fun onBundle(event: NostrEvent) {
         val lotl = lotl ?: return
-        val isBundle = event.kind == NostrKind.APP_DATA &&
-            listOf("d", RadixProtocol.BUNDLE_TAG) in event.tags
-        val isOurs = event.pubkey == publicKey
-        if (!isBundle || isOurs || directory.isOutdated(event) || !event.isValidSignature()) return
-
-        if (event.content.isEmpty()) {
-            directory.record(event, null)
-            return
-        }
-        val version = event.tags.firstOrNull { it.size > 1 && it[0] == "radix_version" }?.get(1)
-        if (version == null || !RadixProtocol.isCompatible(version)) {
-            Log.w(TAG, "Ignored a bundle from an incompatible release: $version")
-            return
-        }
-        val owner = try {
-            lotl.fingerprintFromNostrBundle(decodeBundle(event), RadixProtocol.NOSTR_CONFIG)
-        } catch (e: Exception) {
+        val announcement = try {
+            lotl.readNostrAnnouncement(
+                event.toJsonString(), RadixProtocol.REQUIRED_VERSION, RadixProtocol.NOSTR_CONFIG
+            )
+        } catch (e: LotlException) {
             Log.w(TAG, "Ignored an unusable bundle: ${e.message}")
             return
         }
-        if (owner == fingerprint) return
-        directory.record(event, owner)
-        if (contacts.withoutSession().any { it.lotlPubkey == event.pubkey }) openMissingSessions()
+        when (announcement) {
+            is NostrAnnouncement.Published -> {
+                directory.add(announcement.bundle)
+                if (contacts.withoutSession().any { it.lotlPubkey == announcement.bundle.author }) openMissingSessions()
+            }
+            is NostrAnnouncement.Withdrawn -> directory.remove(announcement.author)
+            is NostrAnnouncement.Incompatible -> {
+                Log.w(TAG, "Ignored a bundle from an incompatible release: ${announcement.version}")
+                directory.remove(announcement.author)
+            }
+            is NostrAnnouncement.Irrelevant -> Unit
+        }
     }
 
-    private fun openSession(lotl: Lotl, bundle: PublishedBundle) {
+    private fun openSession(lotl: Lotl, bundle: NostrPublishedBundle) {
         try {
-            if (findOwner(lotl, bundle) != bundle.event.pubkey) {
-                Log.w(TAG, "Ignored a bundle published under someone else's key")
-                return
-            }
-            lotl.processNostrBundle(decodeBundle(bundle.event), null, RadixProtocol.NOSTR_CONFIG)
-            contacts.recordSession(bundle.event.pubkey, bundle.fingerprint)
+            lotl.processNostrBundle(bundle.payload, null, RadixProtocol.NOSTR_CONFIG)
+            contacts.recordSession(bundle.author, bundle.fingerprint)
         } catch (e: Exception) {
             Log.w(TAG, "Could not open a session: ${e.message}")
         }
     }
-
-    /** Returns the Nostr key that a bundle proves, which may differ from the event's author */
-    private fun findOwner(lotl: Lotl, bundle: PublishedBundle): String {
-        val fingerprint = lotl.addContactFromNostrBundle(
-            decodeBundle(bundle.event), null, RadixProtocol.NOSTR_CONFIG
-        )
-        return checkNotNull(lotl.getPeerNostrPubkey(fingerprint))
-    }
-
-    private fun decodeBundle(event: NostrEvent): ByteArray = Base64.getDecoder().decode(event.content)
 
     // MARK: - Messages
 
@@ -343,6 +329,7 @@ class LotlMessenger(
             null
         }
         publishedSinceStart.remove(eventId)
+        orNull("record that a relay accepted our bundle") { lotl?.recordNostrAnnouncementAccepted(eventId) }
     }
 
     @Synchronized
@@ -351,18 +338,13 @@ class LotlMessenger(
         if (listOf("p", publicKey) !in event.tags) return LotlReceipt.NotLotl
 
         return try {
-            when (val result = lotl.unwrapFromNostr(event.toJsonString(), RadixProtocol.NOSTR_CONFIG)) {
-                is NostrUnwrapResult.Message -> {
-                    val message = result.message
-                    if (message.preKeyConsumed) environment.onBundleStale()
-                    val receipt = toReceipt(
-                        lotl, event.id, message.fingerprint, message.plaintext, message.sentAtMs
-                    )
-                    sendWaiting()
-                    receipt
+            when (val result = lotl.receiveFromNostr(event.toJsonString(), RadixProtocol.NOSTR_CONFIG)) {
+                is NostrReceiveResult.Message -> {
+                    if (result.preKeyConsumed) environment.onBundleStale()
+                    toReceipt(lotl, result.message).also { sendWaiting() }
                 }
-                is NostrUnwrapResult.AlreadyProcessed -> LotlReceipt.Nothing
-                is NostrUnwrapResult.NotLotl -> LotlReceipt.NotLotl
+                is NostrReceiveResult.AlreadyProcessed -> LotlReceipt.Nothing
+                is NostrReceiveResult.NotLotl -> LotlReceipt.NotLotl
             }
         } catch (e: LotlException) {
             Log.w(TAG, "Could not read lotl message: ${e.message}")
@@ -374,53 +356,44 @@ class LotlMessenger(
     @Synchronized
     fun unreadMessages(): List<LotlReceipt.Message> {
         val lotl = lotl ?: return emptyList()
-        return lotl.unreadMessages().map {
-            toReceipt(lotl, it.eventId, it.fingerprint, it.plaintext, it.sentAtMs)
-        }
+        return lotl.receivedMessages().map { toReceipt(lotl, it) }
     }
 
     /** Deletes a received message from storage */
     @Synchronized
-    fun forget(eventID: String) {
-        try {
-            lotl?.deleteUnreadMessage(eventID)
-        } catch (e: LotlException) {
-            Log.w(TAG, "Could not delete a read message, will try again at the next start: ${e.message}")
-        }
+    fun forget(historyID: Long) {
+        orNull("delete a read message, will try again at the next start") { lotl?.deleteMessage(historyID) }
     }
 
-    private fun toReceipt(
-        lotl: Lotl,
-        eventID: String,
-        fingerprint: String,
-        plaintext: ByteArray,
-        claimedSentAtMs: ULong
-    ): LotlReceipt.Message {
-        val lotlPubkey = checkNotNull(lotl.getPeerNostrPubkey(fingerprint))
-        val contact = contacts.recordMessage(lotlPubkey, fingerprint)
-        val text = String(plaintext, Charsets.UTF_8)
-
-        // A sender whose clock runs ahead must not pin their message to the end of the chat
-        val sentAtMs = claimedSentAtMs.toLong().coerceIn(0, environment.currentTimeMillis())
-        return LotlReceipt.Message(eventID, contact, fingerprint, text, sentAtMs)
+    private fun toReceipt(lotl: Lotl, message: ReceivedMessage): LotlReceipt.Message {
+        val lotlPubkey = checkNotNull(lotl.getPeerNostrPubkey(message.fingerprint))
+        val contact = contacts.recordMessage(lotlPubkey, message.fingerprint)
+        val text = String(message.plaintext, Charsets.UTF_8)
+        return LotlReceipt.Message(message.historyId, contact, message.fingerprint, text, message.sentAtMs)
     }
 
     // MARK: - Catching up
 
     /** When a message subscription must start, in milliseconds, or null to ask for everything */
-    fun messagesSinceMs(): Long? {
-        val caughtUpAt = secrets.get(CAUGHT_UP_KEY)?.toLongOrNull() ?: return null
-        return caughtUpAt - nostrTimestampJitterSeconds().toLong() * 1000
-    }
-
-    /** Call when a relay has delivered every stored message */
     @Synchronized
-    fun recordCaughtUp() {
-        if (lotl == null) return
-        secrets.put(CAUGHT_UP_KEY, environment.currentTimeMillis().toString())
+    fun messagesSinceMs(): Long? =
+        orNull("read the last sync") { lotl?.nostrSubscriptionStart() }?.let { it.toLong() * 1000 }
+
+    /** Call when a relay has delivered every stored message for a subscription that was opened at the given time */
+    @Synchronized
+    fun recordSync(subscribedAtMs: Long) {
+        orNull("record a sync") { lotl?.recordNostrSync((subscribedAtMs / 1000).toULong()) }
     }
 
     // MARK: - Helpers
+
+    /** For work that may fail without harm */
+    private fun <T> orNull(purpose: String, work: () -> T?): T? = try {
+        work()
+    } catch (e: LotlException) {
+        Log.w(TAG, "Could not $purpose: ${e.message}")
+        null
+    }
 
     /**
      * Encrypts and publishes what can be sent. Messages stay readable in the queue while offline,
@@ -446,7 +419,7 @@ class LotlMessenger(
                 message.payload.toByteArray(Charsets.UTF_8),
                 RadixProtocol.NOSTR_CONFIG
             )
-            message.copy(event = checkNotNull(NostrEvent.fromJsonString(event)))
+            message.copy(event = parse(event))
         } catch (e: Exception) {
             fail(message, e.message ?: "encryption failed")
             null
@@ -462,12 +435,13 @@ class LotlMessenger(
         val json = lotl.signNostrEvent(
             NostrKind.APP_DATA.toUShort(), tags, content, RadixProtocol.NOSTR_CONFIG
         )
-        return checkNotNull(NostrEvent.fromJsonString(json))
+        return parse(json)
     }
+
+    private fun parse(eventJson: String): NostrEvent = checkNotNull(NostrEvent.fromJsonString(eventJson))
 
     companion object {
         private const val TAG = "LotlMessenger"
-        private const val CAUGHT_UP_KEY = "lotl_caught_up_at"
         private const val INTRODUCTION_TAG = "radix_account_link_v1"
 
         /** Apps that do not know this prefix ignore the message */
