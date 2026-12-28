@@ -3,7 +3,6 @@ package com.radixrelay.android.services
 import android.content.Context
 import android.util.Log
 import com.radixrelay.android.mesh.BluetoothMeshService
-import com.radixrelay.android.model.ReadReceipt
 import com.radixrelay.android.nostr.NostrTransport
 
 /**
@@ -88,16 +87,6 @@ class MessageRouter private constructor(
             q.add(Triple(content, recipientNickname, messageID))
             Log.d(TAG, "Initiating noise handshake after queueing PM for ${toPeerID.take(8)}…")
             mesh.initiateNoiseHandshake(toPeerID)
-        }
-    }
-
-    fun sendReadReceipt(receipt: ReadReceipt, toPeerID: String) {
-        if ((mesh.getPeerInfo(toPeerID)?.isConnected == true) && mesh.hasEstablishedSession(toPeerID)) {
-            Log.d(TAG, "Routing READ via mesh to ${toPeerID.take(8)}… id=${receipt.originalMessageID.take(8)}…")
-            mesh.sendReadReceipt(receipt.originalMessageID, toPeerID, mesh.getPeerNicknames()[toPeerID] ?: mesh.myPeerID)
-        } else {
-            Log.d(TAG, "Routing READ via Nostr to ${toPeerID.take(8)}… id=${receipt.originalMessageID.take(8)}…")
-            nostr.sendReadReceipt(receipt, toPeerID)
         }
     }
 

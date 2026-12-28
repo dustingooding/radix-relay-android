@@ -25,7 +25,8 @@ class PrivateChatManagerTest {
         override fun getMyPeerID() = "0000000000000000"
     }
     private val manager = PrivateChatManager(
-        state, MessageManager(state), DataManager(RuntimeEnvironment.getApplication()), noSessions
+        state, MessageManager(state), DataManager(RuntimeEnvironment.getApplication()), noSessions,
+        noReadReceipts()
     )
 
     @Test

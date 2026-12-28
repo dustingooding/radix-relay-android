@@ -46,7 +46,8 @@ class CommandProcessorTest() {
         state = chatState,
         messageManager = messageManager,
         dataManager = DataManager(context = context),
-        noiseSessionDelegate = mock<NoiseSessionDelegate>()
+        noiseSessionDelegate = mock<NoiseSessionDelegate>(),
+        readReceipts = noReadReceipts()
       )
     )
   }

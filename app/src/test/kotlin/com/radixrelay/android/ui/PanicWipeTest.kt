@@ -58,7 +58,8 @@ class PanicWipeTest {
             override fun getMyPeerID() = "0000000000000000"
         }
 
-        PrivateChatManager(state, messageManager, DataManager(application), sessions).clearAllPrivateChats()
+        PrivateChatManager(state, messageManager, DataManager(application), sessions, noReadReceipts())
+            .clearAllPrivateChats()
 
         assertNull(state.getSelectedPrivateChatPeerValue())
         assertNull(state.getPrivateChatSheetPeerValue())

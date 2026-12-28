@@ -14,7 +14,9 @@ import com.radixrelay.android.mesh.BluetoothMeshService
 import com.radixrelay.android.service.MeshServiceHolder
 import com.radixrelay.android.model.BitchatMessage
 import com.radixrelay.android.model.BitchatMessageType
+import com.radixrelay.android.model.ReadReceipt
 import com.radixrelay.android.nostr.NostrIdentityBridge
+import com.radixrelay.android.nostr.NostrTransport
 import com.radixrelay.android.protocol.BitchatPacket
 
 
@@ -24,6 +26,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Date
 import kotlin.random.Random
+import com.radixrelay.android.services.SeenMessageStore
 import com.radixrelay.android.services.VerificationService
 import com.radixrelay.android.identity.SecureIdentityStateManager
 import com.radixrelay.android.lotl.LotlContact
@@ -100,7 +103,18 @@ class ChatViewModel(
         override fun getMyPeerID(): String = meshService.myPeerID
     }
 
-    val privateChatManager = PrivateChatManager(state, messageManager, dataManager, noiseSessionDelegate)
+    private val readReceipts = ReadReceiptSender(
+        seenMessages = SeenMessageStore.getInstance(application),
+        sendOverNostr = { messageID, peerID ->
+            NostrTransport.getInstance(application).sendReadReceipt(ReadReceipt(messageID), peerID)
+        },
+        sendOverBluetooth = { messageID, peerID ->
+            meshService.sendReadReceipt(messageID, peerID, state.getNicknameValue() ?: "unknown")
+        }
+    )
+    val privateChatManager = PrivateChatManager(
+        state, messageManager, dataManager, noiseSessionDelegate, readReceipts
+    )
     private val commandProcessor = CommandProcessor(state, messageManager, channelManager, privateChatManager)
     private val notificationManager = NotificationManager(
       application.applicationContext,
