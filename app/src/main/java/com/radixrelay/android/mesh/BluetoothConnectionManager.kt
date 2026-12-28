@@ -79,6 +79,10 @@ class BluetoothConnectionManager(
         context, connectionScope, connectionTracker, permissionManager, powerManager, componentDelegate
     )
     
+    private val bluetoothState = BluetoothStateListener(
+        context.applicationContext, ::onBluetoothSwitchedOff, ::onBluetoothSwitchedOn
+    )
+    
     // Service state
     private var isActive = false
     
@@ -176,6 +180,7 @@ class BluetoothConnectionManager(
         
         try {
             isActive = true
+            bluetoothState.start()
             Log.d(TAG, "ConnectionManager activated (permissions and adapter OK)")
 
         // set the adapter's name to our 8-character peerID for iOS privacy, TODO: Make this configurable
@@ -242,6 +247,7 @@ class BluetoothConnectionManager(
         Log.i(TAG, "Stopping power-optimized Bluetooth services")
         
         isActive = false
+        bluetoothState.stop()
         
         connectionScope.launch {
             Log.d(TAG, "Stopping client/server and power components...")
@@ -260,6 +266,25 @@ class BluetoothConnectionManager(
             
             Log.i(TAG, "All Bluetooth services stopped")
         }
+    }
+
+    /** Android ends all scans, advertising and connections without telling the managers */
+    private fun onBluetoothSwitchedOff() {
+        if (!isActive) return
+        Log.i(TAG, "Bluetooth switched off")
+        clientManager.stop()
+        serverManager.stop()
+        connectionTracker.getConnectedDevices().forEach { (address, connection) ->
+            delegate?.onDeviceDisconnected(connection.device)
+            connectionTracker.disconnectDevice(address)
+        }
+    }
+
+    private fun onBluetoothSwitchedOn() {
+        if (!isActive) return
+        Log.i(TAG, "Bluetooth switched on, starting again")
+        serverManager.start()
+        clientManager.start()
     }
 
     /**
