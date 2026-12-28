@@ -1,0 +1,165 @@
+package com.radixrelay.android.ui
+
+import android.Manifest
+import android.app.Application
+import android.app.Notification
+import android.content.Context
+import androidx.core.app.NotificationManagerCompat
+import com.radixrelay.android.model.BitchatMessage
+import com.radixrelay.android.services.AppStateStore
+import com.radixrelay.android.services.SeenMessageStore
+import com.radixrelay.android.util.NotificationIntervalManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.util.Date
+
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class)
+class PrivateMessageInboxTest {
+    private val application = RuntimeEnvironment.getApplication()
+    private val state = ChatState(CoroutineScope(Dispatchers.Unconfined))
+    private val messageManager = MessageManager(state)
+    private var storedSeenMessages: String? = null
+    private lateinit var seen: SeenMessageStore
+    private lateinit var notifications: NotificationManager
+    private lateinit var inbox: PrivateMessageInbox
+
+    private val sessions = object : NoiseSessionDelegate {
+        override fun hasEstablishedSession(peerID: String) = false
+        override fun initiateHandshake(peerID: String) = Unit
+        override fun getMyPeerID() = "0000000000000000"
+    }
+
+    @Before
+    fun launchApp() {
+        shadowOf(application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        seen = SeenMessageStore({ storedSeenMessages }, { storedSeenMessages = it })
+        notifications = NotificationManager(
+            application, NotificationManagerCompat.from(application), NotificationIntervalManager()
+        )
+        inbox = PrivateMessageInbox(
+            state,
+            PrivateChatManager(state, messageManager, DataManager(application), sessions),
+            notifications,
+            seen
+        )
+    }
+
+    @After
+    fun clearStore() = AppStateStore.clear()
+
+    private fun message(id: String, text: String = id, from: String = PEER) = BitchatMessage(
+        id = id, sender = "alice", content = text, timestamp = Date(1), isRelay = false,
+        isPrivate = true, senderPeerID = from
+    )
+
+    private fun openChat(peer: String) {
+        state.setSelectedPrivateChatPeer(peer)
+        notifications.setCurrentPrivateChatPeer(peer)
+    }
+
+    private fun shownNotifications(): List<Notification> =
+        shadowOf(application.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager)
+            .allNotifications
+
+    private fun Notification.title() = extras.getCharSequence(Notification.EXTRA_TITLE).toString()
+    private fun Notification.text() = extras.getCharSequence(Notification.EXTRA_TEXT).toString()
+
+    @Test
+    fun `message in the background shows a notification with the sender and the text`() {
+        notifications.setAppBackgroundState(true)
+
+        inbox.receive(message("1", "hello"))
+
+        val notification = shownNotifications().single()
+        assertEquals("alice", notification.title())
+        assertEquals("hello", notification.text())
+        assertEquals(listOf("1"), state.getPrivateChatsValue().getValue(PEER).map { it.id })
+    }
+
+    @Test
+    fun `message for the chat on screen shows no notification and is read`() {
+        openChat(PEER)
+
+        inbox.receive(message("1"))
+
+        assertTrue(shownNotifications().isEmpty())
+        assertTrue(seen.hasRead("1"))
+    }
+
+    @Test
+    fun `message for another chat shows a notification and stays unread`() {
+        openChat(OTHER_PEER)
+
+        inbox.receive(message("1"))
+
+        assertEquals(1, shownNotifications().size)
+        assertFalse(seen.hasRead("1"))
+    }
+
+    @Test
+    fun `open chat in the background shows a notification and stays unread`() {
+        openChat(PEER)
+        notifications.setAppBackgroundState(true)
+
+        inbox.receive(message("1"))
+
+        assertEquals(1, shownNotifications().size)
+        assertFalse(seen.hasRead("1"))
+    }
+
+    @Test
+    fun `message that was already read shows no notification`() {
+        notifications.setAppBackgroundState(true)
+        seen.markRead("1")
+
+        inbox.receive(message("1"))
+
+        assertTrue(shownNotifications().isEmpty())
+    }
+
+    @Test
+    fun `message shows a notification only once, even after a restart`() {
+        notifications.setAppBackgroundState(true)
+        inbox.receive(message("1"))
+        notifications.clearAllNotifications()
+
+        launchApp()
+        notifications.setAppBackgroundState(true)
+        inbox.receive(message("1"))
+
+        assertTrue(shownNotifications().isEmpty())
+    }
+
+    @Test
+    fun `returning to an open chat reads what arrived in the background`() {
+        openChat(PEER)
+        notifications.setAppBackgroundState(true)
+        inbox.receive(message("1"))
+        messageManager.addPrivateMessage(OTHER_PEER, message("2", from = OTHER_PEER))
+
+        notifications.setAppBackgroundState(false)
+        val read = inbox.readOpenChat()
+
+        assertEquals(listOf("1"), read.map { it.id })
+        assertTrue(seen.hasRead("1"))
+        assertFalse(seen.hasRead("2"))
+        assertTrue(inbox.readOpenChat().isEmpty())
+    }
+
+    private companion object {
+        const val PEER = "nostr_0123456789abcdef"
+        const val OTHER_PEER = "nostr_fedcba9876543210"
+    }
+}
