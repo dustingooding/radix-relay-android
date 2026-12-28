@@ -17,7 +17,7 @@ class PrivateMessageInbox(
     fun receive(message: BitchatMessage) {
         val peerID = message.senderPeerID ?: return
         val wasRead = seenMessages.hasRead(message.id)
-        val isNew = !wasRead && !seenMessages.hasDelivered(message.id)
+        val isNew = seenMessages.isNew(message.id)
 
         seenMessages.markDelivered(message.id)
         if (peerID == chatOnScreen()) seenMessages.markRead(message.id)

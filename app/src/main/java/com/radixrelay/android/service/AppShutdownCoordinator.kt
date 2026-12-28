@@ -54,6 +54,9 @@ object AppShutdownCoordinator {
                 app.sendBroadcast(intent, com.radixrelay.android.util.AppConstants.UI.PERMISSION_FORCE_FINISH)
             } catch (_: Exception) { }
 
+            // Otherwise the next check would start the app again
+            try { MessageCheckSchedule.stop(app).result.get() } catch (_: Exception) { }
+
             // Stop mesh (best-effort)
             try { mesh?.stopServices() } catch (_: Exception) { }
 

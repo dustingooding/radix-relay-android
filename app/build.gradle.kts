@@ -137,6 +137,9 @@ dependencies {
     // Coroutines
     implementation(libs.kotlinx.coroutines.android)
     
+    // Background work
+    implementation(libs.androidx.work.runtime)
+
     // Bluetooth
     implementation(libs.nordic.ble)
 
@@ -160,6 +163,7 @@ dependencies {
     
     // Testing
     testImplementation(libs.bundles.testing)
+    testImplementation(libs.androidx.work.testing)
     // Loads the native lotl library on this machine
     testImplementation("net.java.dev.jna:jna:5.14.0")
     androidTestImplementation(platform(libs.androidx.compose.bom))

@@ -66,6 +66,7 @@ class LotlMessenger(
 ) {
     private var lotl: Lotl? = null
     private var isUnavailable = false
+    private var isStarted = false
     private val queue = OutgoingQueue(secrets)
     private val directory = BundleDirectory()
 
@@ -87,8 +88,20 @@ class LotlMessenger(
 
     // MARK: - Lifecycle
 
+    /** Starts receiving, and announces our keys so that others can write to us */
     @Synchronized
     fun start() {
+        open()
+        if (isStarted) return
+        isStarted = true
+        maintainKeys()
+        publishBundle()
+        sendWaiting()
+    }
+
+    /** Makes it possible to receive messages without announcing anything */
+    @Synchronized
+    fun open() {
         if (lotl != null) return
         try {
             val opened = database.open()
@@ -101,9 +114,6 @@ class LotlMessenger(
             queue.update { fail(it, "encryption is unavailable"); null }
             throw e
         }
-        maintainKeys()
-        publishBundle()
-        sendWaiting()
     }
 
     /**
@@ -122,6 +132,7 @@ class LotlMessenger(
         fingerprint = null
         lotl?.close()
         lotl = null
+        isStarted = false
         contacts.clear()
         secrets.remove(CAUGHT_UP_KEY)
         database.delete()

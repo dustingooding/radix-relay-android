@@ -6,7 +6,8 @@ import com.radixrelay.android.identity.SecureIdentityStateManager
 import com.google.gson.Gson
 
 /**
- * Persistent store for message IDs we've already acknowledged (DELIVERED) or READ.
+ * Persistent store for message IDs we've already acknowledged (DELIVERED) or READ, and for those
+ * that the user was only notified about.
  * Limits to last MAX_IDS entries per set to avoid memory bloat.
  */
 class SeenMessageStore internal constructor(
@@ -41,11 +42,22 @@ class SeenMessageStore internal constructor(
 
     private val delivered = LinkedHashSet<String>(MAX_IDS)
     private val read = LinkedHashSet<String>(MAX_IDS)
+    private val notified = LinkedHashSet<String>(MAX_IDS)
 
     init { load() }
 
     @Synchronized fun hasDelivered(id: String) = delivered.contains(id)
     @Synchronized fun hasRead(id: String) = read.contains(id)
+
+    /** Whether the user does not know about the message yet */
+    @Synchronized fun isNew(id: String) = id !in delivered && id !in read && id !in notified
+
+    /** Call for a message that caused a notification while the app was closed */
+    @Synchronized fun markNotified(id: String) {
+        notified.add(id)
+        trim(notified)
+        persist()
+    }
 
     @Synchronized fun markDelivered(id: String) {
         if (delivered.remove(id)) delivered.add(id) else {
@@ -67,6 +79,7 @@ class SeenMessageStore internal constructor(
     @Synchronized fun clear() {
         delivered.clear()
         read.clear()
+        notified.clear()
         persist()
     }
 
@@ -85,6 +98,8 @@ class SeenMessageStore internal constructor(
             delivered.clear(); read.clear()
             data.delivered.takeLast(MAX_IDS).forEach { delivered.add(it) }
             data.read.takeLast(MAX_IDS).forEach { read.add(it) }
+            notified.clear()
+            notified.addAll(data.notified.takeLast(MAX_IDS))
             Log.d(TAG, "Loaded delivered=${delivered.size}, read=${read.size}")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to load SeenMessageStore: ${e.message}")
@@ -93,7 +108,7 @@ class SeenMessageStore internal constructor(
 
     @Synchronized private fun persist() {
         try {
-            val payload = StorePayload(delivered.toList(), read.toList())
+            val payload = StorePayload(delivered.toList(), read.toList(), notified.toList())
             val json = gson.toJson(payload)
             store(json)
         } catch (e: Exception) {
@@ -103,6 +118,7 @@ class SeenMessageStore internal constructor(
 
     private data class StorePayload(
         val delivered: List<String> = emptyList(),
-        val read: List<String> = emptyList()
+        val read: List<String> = emptyList(),
+        val notified: List<String> = emptyList()
     )
 }

@@ -3,13 +3,13 @@ package com.radixrelay.android.onboarding
 import android.content.Context
 
 /** Keeps Nostr from connecting and publishing until the user has finished onboarding once */
-class NostrGate(context: Context, private val startNostr: () -> Unit) {
+class NostrGate(private val context: Context, private val startNostr: () -> Unit) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private var isOpen = false
 
     /** Call when the app starts */
     fun openIfOnboarded() {
-        if (prefs.getBoolean(KEY_ONBOARDED, false)) open()
+        if (isOnboarded(context)) open()
     }
 
     fun onOnboardingFinished() {
@@ -28,8 +28,11 @@ class NostrGate(context: Context, private val startNostr: () -> Unit) {
         startNostr()
     }
 
-    private companion object {
-        const val PREFS_NAME = "nostr_gate"
-        const val KEY_ONBOARDED = "onboarding_finished"
+    companion object {
+        private const val PREFS_NAME = "nostr_gate"
+        private const val KEY_ONBOARDED = "onboarding_finished"
+
+        fun isOnboarded(context: Context): Boolean =
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_ONBOARDED, false)
     }
 }

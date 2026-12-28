@@ -1,6 +1,6 @@
 # Radix Relay Privacy Policy
 
-*Last updated: February 2026*
+*Last updated: December 2026*
 
 ## Our Commitment
 
@@ -122,6 +122,7 @@ Radix Relay does not knowingly collect information from children. The app has no
 
 - **Messages**: Deleted from memory when app closes (unless room retention is enabled)
 - **Unread private messages over Nostr**: Those that use Radix Relay's own encryption are stored encrypted on your device until you read them. They are not included in backups, and the emergency wipe deletes them
+- **Message check**: While the app is closed, it connects to its relays from time to time, every 15 minutes at most, to look for private messages, over Tor if you use Tor. The relays see that your app asks for messages, but cannot read them. You can turn this off in the settings
 - **Identity Key**: Persists until you delete the app
 - **Favorites**: Persist until you remove them or delete the app
 - **Everything Else**: Exists only during active sessions

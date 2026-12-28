@@ -106,6 +106,31 @@ class LotlMessengerTest {
     }
 
     @Test
+    fun `opened messenger receives without announcing anything`() {
+        val alice = device("alice", 'a')
+        val bob = device("bob", 'b')
+        befriend(alice, bob)
+        alice.send(bob, "hello")
+        bob.published.clear()
+
+        bob.launch().open()
+
+        assertEquals("packet:hello", bob.receiveFrom(alice).single().text)
+        assertTrue(bob.published.isEmpty())
+    }
+
+    @Test
+    fun `starting after a background check announces our keys once`() {
+        val alice = Device("alice", "a".repeat(64))
+        alice.messenger.open()
+
+        alice.messenger.start()
+        alice.messenger.start()
+
+        assertEquals(1, alice.published.count { it.kind == NostrKind.APP_DATA })
+    }
+
+    @Test
     fun `introduced contacts exchange packets under their account keys`() {
         val alice = device("alice", 'a')
         val bob = device("bob", 'b')

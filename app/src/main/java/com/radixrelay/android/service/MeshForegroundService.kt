@@ -35,6 +35,11 @@ class MeshForegroundService : Service() {
         const val ACTION_UPDATE_NOTIFICATION = "com.radixrelay.android.service.UPDATE_NOTIFICATION"
         const val ACTION_NOTIFICATION_PERMISSION_GRANTED = "com.radixrelay.android.action.NOTIFICATION_PERMISSION_GRANTED"
 
+        /** Whether the permanent notification keeps the app awake now */
+        @Volatile
+        var isKeepingAppAwake = false
+            private set
+
         fun start(context: Context) = startAsForeground(context, ACTION_START)
 
         /**
@@ -91,6 +96,10 @@ class MeshForegroundService : Service() {
     private val serviceJob = Job()
     private val scope = CoroutineScope(Dispatchers.Default + serviceJob)
     private var isInForeground: Boolean = false
+        set(value) {
+            field = value
+            isKeepingAppAwake = value
+        }
     private var isShuttingDown: Boolean = false
 
     override fun onCreate() {

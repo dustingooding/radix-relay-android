@@ -14,7 +14,6 @@ import com.radixrelay.android.model.DeliveryStatus
 import com.radixrelay.android.model.NoisePayload
 import com.radixrelay.android.model.NoisePayloadType
 import com.radixrelay.android.model.PrivateMessagePacket
-import com.radixrelay.android.protocol.BitchatPacket
 import com.radixrelay.android.services.AppStateStore
 import com.radixrelay.android.services.SeenMessageStore
 import com.radixrelay.android.ui.ChatState
@@ -44,9 +43,6 @@ class NostrDirectMessageHandler(
 ) {
     companion object {
         private const val TAG = "NostrDirectMessageHandler"
-        private const val PACKET_PREFIX = "bitchat1:"
-        private const val FAVORITED = "[FAVORITED]"
-        private const val UNFAVORITED = "[UNFAVORITED]"
     }
 
     private val tasks = SupervisorJob(parentScope.coroutineContext[Job])
@@ -116,8 +112,8 @@ class NostrDirectMessageHandler(
             return
         }
 
-        val payload = receipt.text.takeIf { it.startsWith(PACKET_PREFIX) }?.let(::decodePacket)
-        val messageID = shownMessageID(receipt.eventID, payload)
+        val payload = EmbeddedPacket.decode(receipt.text)
+        val messageID = EmbeddedPacket.shownMessageID(receipt.eventID, payload)
         if (messageID == null) {
             handleLotlPayload(receipt, payload)
             lotl.forget(receipt.eventID)
@@ -125,14 +121,6 @@ class NostrDirectMessageHandler(
         }
         lotl.keepUntilRead(receipt.eventID, messageID)
         if (!isInChat(messageID)) handleLotlPayload(receipt, payload)
-    }
-
-    /** ID of the chat message that the payload becomes, or null if there is nothing to read */
-    private fun shownMessageID(eventID: String, payload: NoisePayload?): String? = when (payload?.type) {
-        null, NoisePayloadType.FILE_TRANSFER -> eventID
-        NoisePayloadType.PRIVATE_MESSAGE ->
-            PrivateMessagePacket.decode(payload.data)?.takeUnless { isFavoriteNotification(it.content) }?.messageID
-        else -> null
     }
 
     private fun isInChat(messageID: String): Boolean =
@@ -160,15 +148,12 @@ class NostrDirectMessageHandler(
         }
     }
 
-    private fun isFavoriteNotification(content: String) =
-        content.startsWith(FAVORITED) || content.startsWith(UNFAVORITED)
-
     /** Applies a favorite notification. Returns false if the message is something else. */
     private fun updateFavorite(content: String, senderPubkey: String): Boolean {
-        if (!isFavoriteNotification(content)) return false
+        if (!EmbeddedPacket.isFavoriteNotification(content)) return false
         favoriteWithPubkey(senderPubkey)?.let {
             FavoritesPersistenceService.shared.updatePeerFavoritedUs(
-                it.peerNoisePublicKey, content.startsWith(FAVORITED)
+                it.peerNoisePublicKey, EmbeddedPacket.isFavorited(content)
             )
         }
         return true
@@ -244,13 +229,6 @@ class NostrDirectMessageHandler(
         return convKey
     }
 
-    private fun decodePacket(content: String): NoisePayload? {
-        val packetData = base64URLDecode(content.removePrefix(PACKET_PREFIX)) ?: return null
-        val packet = BitchatPacket.fromBinaryData(packetData) ?: return null
-        if (packet.type != com.radixrelay.android.protocol.MessageType.NOISE_ENCRYPTED.value) return null
-        return NoisePayload.decode(packet.payload)
-    }
-
     fun onGiftWrap(giftWrap: NostrEvent, geohash: String, identity: NostrIdentity) {
         scope.launch(Dispatchers.Default) {
             try {
@@ -274,9 +252,7 @@ class NostrDirectMessageHandler(
                     onIntroduction(decryptResult)
                     return@launch
                 }
-                if (!content.startsWith(PACKET_PREFIX)) return@launch
-
-                val noisePayload = decodePacket(content) ?: return@launch
+                val noisePayload = EmbeddedPacket.decode(content) ?: return@launch
                 // The gift wrap's own timestamp is random
                 val messageTimestamp = Date(minOf(sentAtSeconds * 1000L, System.currentTimeMillis()))
                 if (geohash.isEmpty() && lotl.findContact(senderPubkey)?.hasWritten == true) {
@@ -399,21 +375,6 @@ class NostrDirectMessageHandler(
             }
             NoisePayloadType.VERIFY_CHALLENGE,
             NoisePayloadType.VERIFY_RESPONSE -> Unit // Ignore verification payloads in Nostr direct messages
-        }
-    }
-
-    private fun base64URLDecode(input: String): ByteArray? {
-        return try {
-            val padded = input.replace("-", "+")
-                .replace("_", "/")
-                .let { str ->
-                    val padding = (4 - str.length % 4) % 4
-                    str + "=".repeat(padding)
-                }
-            android.util.Base64.decode(padded, android.util.Base64.DEFAULT)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to decode base64url: ${e.message}")
-            null
         }
     }
 }

@@ -7,6 +7,8 @@ import com.radixrelay.android.model.BitchatMessageType
  * Utilities for building human-friendly notification text/previews.
  */
 object NotificationTextUtils {
+    const val SENT_FILE = "📎 sent a file"
+
     /**
      * Build a user-friendly notification preview for private messages, especially attachments.
      * Examples:
@@ -35,7 +37,7 @@ object NotificationTextUtils {
                         }
                         "$icon $name"
                     } else {
-                        "📎 sent a file"
+                        SENT_FILE
                     }
                 }
                 else -> message.content

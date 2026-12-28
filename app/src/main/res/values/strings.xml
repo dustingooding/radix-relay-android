@@ -159,6 +159,8 @@
   <string name="cd_teleport">Teleport</string>
   <string name="cd_selected">Selected</string>
   <string name="notification_action_quit_bitchat">Quit bitchat</string>
+  <string name="about_message_check_title">check for messages when closed</string>
+  <string name="about_message_check_desc">looks for private messages on the relays from time to time. Android decides when: every 15 minutes at best, but an hour or more may pass while the phone is not in use.</string>
   <string name="about_notification_details_title">show sender and text in notifications</string>
   <string name="about_notification_details_desc">off: notifications say only \"New message\". on: anyone who sees your notifications can read them, also on the lock screen, unless your phone hides sensitive notifications there.</string>
   <string name="about_background_title">run in background</string>
@@ -428,7 +430,7 @@
   <string name="perm_mesh_bluetooth_desc">Optional. Finds people nearby and chats with them over Bluetooth, without internet</string>
   <string name="perm_mesh_location_desc">Optional. Android requires it to find nearby devices over Bluetooth</string>
   <string name="without_bluetooth_title">Without Bluetooth</string>
-  <string name="without_bluetooth_explanation">Chats with people nearby need both Bluetooth and location. Without them:\n\n• you cannot see or message people nearby\n• nothing works without internet\n• you may not receive messages while the app is in the background\n\nMessages over the internet still work while the app is open.\n\nYou can allow both later in the Android settings for this app.</string>
+  <string name="without_bluetooth_explanation">Chats with people nearby need both Bluetooth and location. Without them:\n\n• you cannot see or message people nearby\n• nothing works without internet\n• private messages may arrive late while the app is in the background\n\nMessages over the internet still arrive at once while the app is open.\n\nYou can allow both later in the Android settings for this app.</string>
   <string name="continue_without_bluetooth">Continue without Bluetooth</string>
 
   <!-- Permission types -->

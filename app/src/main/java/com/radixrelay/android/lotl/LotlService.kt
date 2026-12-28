@@ -10,22 +10,27 @@ import com.radixrelay.android.model.DeliveryStatus
 import com.radixrelay.android.nostr.Bech32
 import com.radixrelay.android.nostr.NostrEvent
 import com.radixrelay.android.nostr.NostrFilter
+import com.radixrelay.android.nostr.NostrIdentity
 import com.radixrelay.android.nostr.NostrIdentityBridge
 import com.radixrelay.android.nostr.NostrProtocol
 import com.radixrelay.android.nostr.NostrRelayManager
 import com.radixrelay.android.nostr.toHexString
 import com.radixrelay.android.services.AppStateStore
 import com.radixrelay.android.services.SeenMessageStore
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.util.concurrent.ConcurrentLinkedQueue
 
 /** Connects [LotlMessenger] to relays, favorites, and app storage */
 class LotlService private constructor(private val context: Context) : LotlEnvironment {
@@ -51,6 +56,15 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
     private var isDiscovering = false
     private val introducedTo = mutableSetOf<String>()
 
+    @Volatile
+    private var appHandler: ((NostrEvent) -> Unit)? = null
+
+    /** What a background check has received, but only the app can show */
+    private val keptForApp = ConcurrentLinkedQueue<NostrEvent>()
+
+    /** Whether the app itself receives messages, which it does from its first launch until the process ends */
+    val isAppReceiving: Boolean get() = appHandler != null
+
     private val favoritesListener = object : FavoritesChangeListener {
         override fun onFavoriteChanged(noiseKeyHex: String) {
             scope.launch { introduceToFavorites() }
@@ -70,7 +84,11 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
      * @param onUnread receives the messages that were not read yet, also those from before a restart
      */
     fun start(onUnread: (LotlReceipt.Message) -> Unit, onGiftWrap: (NostrEvent) -> Unit) {
+        appHandler = onGiftWrap
         scope.launch {
+            // A background check may just have disconnected
+            relays.connect()
+            generateSequence(keptForApp::poll).forEach(onGiftWrap)
             try {
                 messenger.start()
                 messenger.unreadMessages().forEach(onUnread)
@@ -87,6 +105,105 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
     }
 
     /**
+     * Receives what waits on the relays while the app is closed, then disconnects. Publishes only
+     * messages that the user has already sent, and new keys if the published ones cannot be used
+     * anymore.
+     *
+     * @param onMessage receives lotl messages, which stay stored for the app
+     * @param onOtherGiftWrap receives what does not belong to lotl
+     */
+    suspend fun receiveOnce(
+        identity: NostrIdentity,
+        onMessage: (LotlReceipt.Message) -> Unit,
+        onOtherGiftWrap: (NostrEvent) -> Unit
+    ) {
+        if (isAppReceiving) return
+        val storedEventsEnded = CompletableDeferred<Unit>()
+        try {
+            withContext(dispatcher) {
+                messenger.open()
+                subscribeForCheck(identity, onMessage, onOtherGiftWrap) { storedEventsEnded.complete(Unit) }
+                relays.connect()
+            }
+            withTimeoutOrNull(CHECK_TIMEOUT_MS) { storedEventsEnded.await() } ?: return
+            delay(SLOWER_RELAYS_MS)
+            withContext(dispatcher) { replaceUnusableKeys() }
+            withTimeoutOrNull(PUBLISH_TIMEOUT_MS) {
+                while (relays.isWaitingForRelays()) delay(POLL_INTERVAL_MS)
+            }
+        } finally {
+            withContext(NonCancellable + dispatcher) {
+                relays.unsubscribe(CHECK_SUBSCRIPTION)
+                relays.unsubscribe(CHECK_OTHERS_SUBSCRIPTION)
+                if (!isAppReceiving) relays.disconnect()
+            }
+        }
+    }
+
+    /** Renews connections that may have died while Android had stopped the app, and lets messages arrive */
+    suspend fun catchUp() {
+        NostrRelayManager.defaultRelays().forEach(relays::retryConnection)
+        delay(CATCH_UP_MS)
+    }
+
+    private fun subscribeForCheck(
+        identity: NostrIdentity,
+        onMessage: (LotlReceipt.Message) -> Unit,
+        onOtherGiftWrap: (NostrEvent) -> Unit,
+        onEndOfStoredEvents: () -> Unit
+    ) {
+        val publicKey = checkNotNull(messenger.publicKey)
+        val handler = { event: NostrEvent -> onCheckedGiftWrap(event, onMessage, onOtherGiftWrap) }
+        relays.subscribe(
+            filter = NostrFilter.giftWrapsFor(
+                identity.publicKeyHex, System.currentTimeMillis() - NIP17_LOOKBACK_MS
+            ),
+            id = CHECK_OTHERS_SUBSCRIPTION,
+            handler = handler,
+            targetRelayUrls = NostrRelayManager.defaultRelays()
+        )
+        relays.subscribe(
+            filter = NostrFilter.lotlMessagesFor(publicKey, messenger.messagesSinceMs()),
+            id = CHECK_SUBSCRIPTION,
+            handler = handler,
+            targetRelayUrls = NostrRelayManager.defaultRelays(),
+            onEndOfStoredEvents = {
+                scope.launch {
+                    messenger.recordCaughtUp()
+                    onEndOfStoredEvents()
+                }
+            }
+        )
+    }
+
+    private fun onCheckedGiftWrap(
+        event: NostrEvent,
+        onMessage: (LotlReceipt.Message) -> Unit,
+        onOtherGiftWrap: (NostrEvent) -> Unit
+    ) {
+        scope.launch {
+            // The user may have opened the app during the check
+            appHandler?.let { it(event); return@launch }
+            when (val receipt = messenger.receive(event)) {
+                is LotlReceipt.Message -> onMessage(receipt)
+                is LotlReceipt.Nothing -> Unit
+                is LotlReceipt.NotLotl -> {
+                    keptForApp += event
+                    onOtherGiftWrap(event)
+                }
+            }
+        }
+    }
+
+    private fun replaceUnusableKeys() {
+        if (isAppReceiving) return
+        messenger.maintainKeys()
+        if (republishJob?.isActive != true) return
+        republishJob?.cancel()
+        messenger.publishBundle()
+    }
+
+    /**
      * Destroys the lotl identity. Returns when nothing is left on disk.
      *
      * Open connections carry one last event that withdraws the identity. Offline, it is skipped.
@@ -99,6 +216,7 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
         isDiscovering = false
         val withdrawal = messenger.wipe()
         unread.clear()
+        keptForApp.clear()
         synchronized(introducedTo) { introducedTo.clear() }
         withdrawal?.let { relays.sendOnceIfConnected(it, NostrRelayManager.defaultRelays()) }
     }
@@ -252,6 +370,14 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
         private const val MESSAGES_SUBSCRIPTION = "lotl-messages"
         private const val BUNDLES_SUBSCRIPTION = "lotl-bundles"
         private const val DIRECTORY_SUBSCRIPTION = "lotl-directory"
+        private const val CHECK_SUBSCRIPTION = "lotl-check"
+        private const val CHECK_OTHERS_SUBSCRIPTION = "chat-check"
+        private const val CHECK_TIMEOUT_MS = 30_000L
+        private const val SLOWER_RELAYS_MS = 5_000L
+        private const val PUBLISH_TIMEOUT_MS = 5_000L
+        private const val POLL_INTERVAL_MS = 200L
+        private const val CATCH_UP_MS = 20_000L
+        private const val NIP17_LOOKBACK_MS = 48 * 60 * 60 * 1000L
         private const val REPUBLISH_DELAY_MS = 3_000L
 
         /** Keys need care once a day, but this timer stops while the device sleeps */
