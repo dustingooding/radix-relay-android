@@ -41,6 +41,15 @@ jobs:
         restore-keys: |
           ${{ runner.os }}-gradle-
 
+    # Robolectric downloads its Android jars by itself, outside of Gradle
+    - name: Cache Robolectric's Android jars
+      uses: actions/cache@v4
+      with:
+        path: ~/.m2/repository/org/robolectric
+        key: ${{ runner.os }}-robolectric-${{ hashFiles('gradle/libs.versions.toml') }}
+        restore-keys: |
+          ${{ runner.os }}-robolectric-
+
     - name: Run unit tests
       run: ./gradlew testDebugUnitTest
 
