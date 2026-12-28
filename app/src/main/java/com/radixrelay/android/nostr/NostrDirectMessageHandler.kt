@@ -14,11 +14,14 @@ import com.radixrelay.android.model.DeliveryStatus
 import com.radixrelay.android.model.NoisePayload
 import com.radixrelay.android.model.NoisePayloadType
 import com.radixrelay.android.model.PrivateMessagePacket
+import com.radixrelay.android.model.ReadReceipt
 import com.radixrelay.android.protocol.BitchatPacket
 import com.radixrelay.android.services.SeenMessageStore
 import com.radixrelay.android.ui.ChatState
 import com.radixrelay.android.ui.MeshDelegateHandler
+import com.radixrelay.android.ui.NotificationManager
 import com.radixrelay.android.ui.PrivateChatManager
+import com.radixrelay.android.ui.PrivateMessageInbox
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -34,6 +37,7 @@ class NostrDirectMessageHandler(
     private val state: ChatState,
     private val privateChatManager: PrivateChatManager,
     private val meshDelegateHandler: MeshDelegateHandler,
+    private val notificationManager: NotificationManager,
     parentScope: CoroutineScope,
     private val repo: GeohashRepository,
     private val dataManager: com.radixrelay.android.ui.DataManager
@@ -46,6 +50,9 @@ class NostrDirectMessageHandler(
     private val tasks = SupervisorJob(parentScope.coroutineContext[Job])
     private val scope = parentScope + tasks
     private val seenStore by lazy { SeenMessageStore.getInstance(application) }
+    private val inbox by lazy {
+        PrivateMessageInbox(state, privateChatManager, notificationManager, seenStore)
+    }
     private val lotl by lazy { LotlService.getInstance(application) }
     private val nostrTransport by lazy { NostrTransport.getInstance(application) }
     private val reportedDowngrades = java.util.Collections.synchronizedSet(mutableSetOf<String>())
@@ -70,6 +77,11 @@ class NostrDirectMessageHandler(
     fun cancelAll() {
         tasks.cancelChildren()
         reportedDowngrades.clear()
+    }
+
+    /** Call when the app returns to the screen */
+    fun readOpenChat() = inbox.readOpenChat().forEach { message ->
+        message.senderPeerID?.let { nostrTransport.sendReadReceipt(ReadReceipt(message.id), it) }
     }
 
     /** Handles a gift wrap for either of our account keys: lotl's, or the one used for NIP-17 */
@@ -99,14 +111,15 @@ class NostrDirectMessageHandler(
 
         val payload = receipt.text.takeIf { it.startsWith(PACKET_PREFIX) }?.let(::decodePacket)
         if (payload == null) {
-            showPrivateMessage(eventID, receipt.text, convKey, senderNickname, sentAt)
+            val message = privateMessage(eventID, receipt.text, convKey, senderNickname, sentAt)
+            withContext(Dispatchers.Main) { inbox.receive(message) }
             return
         }
         if (payload.type == NoisePayloadType.PRIVATE_MESSAGE) {
             val content = PrivateMessagePacket.decode(payload.data)?.content ?: return
             if (updateFavorite(content, senderPubkey)) return
         }
-        processNoisePayload(payload, convKey, senderNickname, sentAt) { type, messageID ->
+        processNoisePayload(eventID, payload, convKey, senderNickname, sentAt) { type, messageID ->
             nostrTransport.sendAckToLotlContact(type, messageID, senderPubkey)
         }
     }
@@ -141,13 +154,16 @@ class NostrDirectMessageHandler(
         }
     }
 
-    private suspend fun showNotice(contactPubkey: String, text: String) = showPrivateMessage(
-        id = java.util.UUID.randomUUID().toString(),
-        content = text,
-        convKey = registerConversation(contactPubkey),
-        senderNickname = "system",
-        timestamp = Date()
-    )
+    private suspend fun showNotice(contactPubkey: String, text: String) {
+        val notice = privateMessage(
+            id = java.util.UUID.randomUUID().toString(),
+            content = text,
+            convKey = registerConversation(contactPubkey),
+            senderNickname = "system",
+            timestamp = Date()
+        )
+        withContext(Dispatchers.Main) { privateChatManager.handleIncomingPrivateMessage(notice) }
+    }
 
     /**
      * Refuses NIP-17 messages from contacts who write to us over lotl. Anyone can forge the sender
@@ -162,27 +178,22 @@ class NostrDirectMessageHandler(
         )
     }
 
-    private suspend fun showPrivateMessage(
+    private fun privateMessage(
         id: String,
         content: String,
         convKey: String,
         senderNickname: String,
         timestamp: Date
-    ) {
-        val message = BitchatMessage(
-            id = id,
-            sender = senderNickname,
-            content = content,
-            timestamp = timestamp,
-            isRelay = false,
-            isPrivate = true,
-            recipientNickname = state.getNicknameValue(),
-            senderPeerID = convKey
-        )
-        withContext(Dispatchers.Main) {
-            privateChatManager.handleIncomingPrivateMessage(message, seenStore.hasRead(id))
-        }
-    }
+    ) = BitchatMessage(
+        id = id,
+        sender = senderNickname,
+        content = content,
+        timestamp = timestamp,
+        isRelay = false,
+        isPrivate = true,
+        recipientNickname = state.getNicknameValue(),
+        senderPeerID = convKey
+    )
 
     /** Lets the UI and [NostrTransport] find the sender again from the conversation key */
     private fun registerConversation(senderPubkey: String): String {
@@ -252,7 +263,7 @@ class NostrDirectMessageHandler(
 
                 val senderNickname = repo.displayNameForNostrPubkeyUI(senderPubkey)
 
-                processNoisePayload(noisePayload, convKey, senderNickname, messageTimestamp) { type, messageID ->
+                processNoisePayload(giftWrap.id, noisePayload, convKey, senderNickname, messageTimestamp) { type, messageID ->
                     sendAck(type, messageID, senderPubkey, identity)
                 }
 
@@ -279,6 +290,7 @@ class NostrDirectMessageHandler(
     }
 
     private suspend fun processNoisePayload(
+        eventID: String,
         payload: NoisePayload,
         convKey: String,
         senderNickname: String,
@@ -303,21 +315,14 @@ class NostrDirectMessageHandler(
                     deliveryStatus = DeliveryStatus.Delivered(to = state.getNicknameValue() ?: "Unknown", at = Date())
                 )
 
-                val isViewing = state.getSelectedPrivateChatPeerValue() == convKey
-                val suppressUnread = seenStore.hasRead(pm.messageID)
+                val wasDelivered = seenStore.hasDelivered(pm.messageID)
+                val wasRead = seenStore.hasRead(pm.messageID)
 
-                withContext(Dispatchers.Main) {
-                    privateChatManager.handleIncomingPrivateMessage(message, suppressUnread)
-                }
+                withContext(Dispatchers.Main) { inbox.receive(message) }
 
-                if (!seenStore.hasDelivered(pm.messageID)) {
-                    acknowledge(NoisePayloadType.DELIVERED, pm.messageID)
-                    seenStore.markDelivered(pm.messageID)
-                }
-
-                if (isViewing && !suppressUnread) {
+                if (!wasDelivered) acknowledge(NoisePayloadType.DELIVERED, pm.messageID)
+                if (!wasRead && seenStore.hasRead(pm.messageID)) {
                     acknowledge(NoisePayloadType.READ_RECEIPT, pm.messageID)
-                    seenStore.markRead(pm.messageID)
                 }
             }
             NoisePayloadType.DELIVERED -> {
@@ -336,10 +341,9 @@ class NostrDirectMessageHandler(
                 // Properly handle encrypted file transfer
                 val file = BitchatFilePacket.decode(payload.data)
                 if (file != null) {
-                    val uniqueMsgId = java.util.UUID.randomUUID().toString().uppercase()
                     val savedPath = com.radixrelay.android.features.file.FileUtils.saveIncomingFile(application, file)
                     val message = BitchatMessage(
-                        id = uniqueMsgId,
+                        id = eventID,
                         sender = senderNickname,
                         content = savedPath,
                         type = com.radixrelay.android.features.file.FileUtils.messageTypeForMime(file.mimeType),
@@ -349,10 +353,8 @@ class NostrDirectMessageHandler(
                         recipientNickname = state.getNicknameValue(),
                         senderPeerID = convKey
                     )
-                    Log.d(TAG, "📄 Saved Nostr encrypted incoming file to $savedPath (msgId=$uniqueMsgId)")
-                    withContext(Dispatchers.Main) {
-                        privateChatManager.handleIncomingPrivateMessage(message, suppressUnread = false)
-                    }
+                    Log.d(TAG, "📄 Saved Nostr encrypted incoming file to $savedPath (msgId=$eventID)")
+                    withContext(Dispatchers.Main) { inbox.receive(message) }
                 } else {
                     Log.w(TAG, "⚠️ Failed to decode Nostr file transfer from $convKey")
                 }
