@@ -150,6 +150,10 @@ class GeohashRepository(
         nostrKeyMapping[tempKeyOrPeer] = pubkeyHex
     }
 
+    fun removeNostrKeyMapping(chatKey: String) {
+        nostrKeyMapping.remove(chatKey)
+    }
+
     fun getNostrKeyMapping(): Map<String, String> = nostrKeyMapping.toMap()
 
     fun displayNameForNostrPubkey(pubkeyHex: String): String {

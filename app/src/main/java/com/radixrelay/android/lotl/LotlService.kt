@@ -277,6 +277,11 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
         scope.launch { messenger.forget(historyID) }
     }
 
+    /** See [LotlMessenger.forgetConversation] */
+    fun forgetConversation(pubkey: String) {
+        scope.launch { messenger.forgetConversation(pubkey) }
+    }
+
     /** Call on [dispatcher] */
     fun acceptIntroduction(text: String, senderAccountPubkey: String): IntroductionResult =
         messenger.acceptIntroduction(text, senderAccountPubkey)
@@ -416,4 +421,10 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
 fun FavoriteRelationship.nostrPubkeyHex(): String? = peerNostrPublicKey?.let { key ->
     if (!key.startsWith("npub1")) return key.lowercase()
     runCatching { Bech32.decode(key) }.getOrNull()?.second?.toHexString()
+}
+
+/** Contacts who use lotl can be answered even after the user removed them from the favorites */
+fun FavoriteRelationship.canReceiveOverNostr(usesLotl: (pubkey: String) -> Boolean): Boolean {
+    val pubkey = nostrPubkeyHex() ?: return false
+    return isMutual || usesLotl(pubkey)
 }

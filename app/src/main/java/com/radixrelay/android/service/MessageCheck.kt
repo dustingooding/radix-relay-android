@@ -17,6 +17,7 @@ import com.radixrelay.android.net.TorPreferenceManager
 import com.radixrelay.android.nostr.NostrIdentityBridge
 import com.radixrelay.android.nostr.NostrProtocol
 import com.radixrelay.android.onboarding.NostrGate
+import com.radixrelay.android.services.PrivateChatList
 import com.radixrelay.android.services.SeenMessageStore
 import com.radixrelay.android.ui.DataManager
 import com.radixrelay.android.ui.NotificationManager
@@ -94,7 +95,8 @@ private class AppMessageCheckEnvironment(private val application: Application) :
         val notifier = createNotifier()
         lotl.receiveOnce(identity, notifier::onLotlMessage) { giftWrap ->
             NostrProtocol.decryptPrivateMessage(giftWrap, identity)?.let {
-                notifier.onNip17Message(giftWrap.id, it.senderPubkey, it.content)
+                val sentAtMs = minOf(it.sentAtSeconds * 1000L, System.currentTimeMillis())
+                notifier.onNip17Message(giftWrap.id, it.senderPubkey, it.content, sentAtMs)
             }
         }
     }
@@ -111,6 +113,9 @@ private class AppMessageCheckEnvironment(private val application: Application) :
             nicknameOf = { pubkey ->
                 FavoritesPersistenceService.shared.getOurFavorites()
                     .firstOrNull { it.nostrPubkeyHex() == pubkey }?.peerNickname
+            },
+            recordChat = { pubkey, name, sentAtMs ->
+                PrivateChatList.getInstance(application).record(pubkey, name, geohash = null, sentAtMs)
             }
         )
     }

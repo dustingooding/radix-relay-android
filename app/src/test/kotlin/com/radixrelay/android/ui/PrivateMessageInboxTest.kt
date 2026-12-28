@@ -33,7 +33,9 @@ class PrivateMessageInboxTest {
     private var storedSeenMessages: String? = null
     private lateinit var seen: SeenMessageStore
     private lateinit var notifications: NotificationManager
+    private lateinit var chats: PrivateChatManager
     private lateinit var inbox: PrivateMessageInbox
+    private val recordedChats = mutableListOf<String>()
     private val receiptsOverNostr = mutableListOf<String>()
     private val receiptsOverBluetooth = mutableListOf<String>()
 
@@ -52,11 +54,13 @@ class PrivateMessageInboxTest {
             NotificationManagerCompat.from(application),
             NotificationIntervalManager()
         )
+        chats = PrivateChatManager(state, messageManager, DataManager(application), sessions, readReceipts())
         inbox = PrivateMessageInbox(
             state,
-            PrivateChatManager(state, messageManager, DataManager(application), sessions, readReceipts()),
+            chats,
             notifications,
-            seen
+            seen,
+            recordChat = { recordedChats += it.id }
         )
     }
 
@@ -147,6 +151,16 @@ class PrivateMessageInboxTest {
     }
 
     @Test
+    fun `only messages that were not read before put their sender on the list of chats`() {
+        seen.markRead("old")
+
+        inbox.receive(message("old"))
+        inbox.receive(message("new"))
+
+        assertEquals(listOf("new"), recordedChats)
+    }
+
+    @Test
     fun `message shows a notification only once, even after a restart`() {
         notifications.setAppBackgroundState(true)
         inbox.receive(message("1"))
@@ -224,6 +238,21 @@ class PrivateMessageInboxTest {
         inbox.readOpenChat()
 
         assertEquals(listOf("1"), receiptsOverBluetooth)
+        assertTrue(receiptsOverNostr.isEmpty())
+    }
+
+    @Test
+    fun `messages of a removed chat are gone, and nobody is told that they were read`() {
+        inbox.receive(message("1"))
+        inbox.receive(message("2", from = OTHER_PEER))
+
+        chats.removeChat(PEER, seen)
+
+        assertEquals(setOf(OTHER_PEER), state.getPrivateChatsValue().keys)
+        assertEquals(setOf(OTHER_PEER), AppStateStore.privateMessages.value.keys)
+        assertEquals(setOf(OTHER_PEER), state.getUnreadPrivateMessagesValue())
+        assertTrue(seen.hasRead("1"))
+        assertFalse(seen.hasRead("2"))
         assertTrue(receiptsOverNostr.isEmpty())
     }
 

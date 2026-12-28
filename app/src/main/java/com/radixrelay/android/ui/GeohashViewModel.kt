@@ -10,6 +10,7 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.viewModelScope
 import com.radixrelay.android.lotl.LotlService
 import com.radixrelay.android.service.MeshForegroundService
+import com.radixrelay.android.services.PrivateChatEntry
 import com.radixrelay.android.nostr.GeohashMessageHandler
 import com.radixrelay.android.nostr.GeohashRepository
 import com.radixrelay.android.nostr.NostrDirectMessageHandler
@@ -283,6 +284,17 @@ class GeohashViewModel(
         repo.putNostrKeyMapping(convKey, pubkeyHex)
         GeohashAliasRegistry.put(convKey, pubkeyHex)
         onStartPrivateChat(convKey)
+    }
+
+    /** Makes it possible to continue a chat that started before the last restart */
+    fun resumeChat(entry: PrivateChatEntry) {
+        GeohashAliasRegistry.put(entry.conversationKey, entry.pubkey)
+        repo.putNostrKeyMapping(entry.conversationKey, entry.pubkey)
+    }
+
+    fun forgetChat(entry: PrivateChatEntry) {
+        GeohashAliasRegistry.remove(entry.conversationKey)
+        repo.removeNostrKeyMapping(entry.conversationKey)
     }
 
     fun getNostrKeyMapping(): Map<String, String> = repo.getNostrKeyMapping()

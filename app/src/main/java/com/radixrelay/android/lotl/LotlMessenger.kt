@@ -370,6 +370,21 @@ class LotlMessenger(
         orNull("delete a read message, will try again at the next start") { lotl?.deleteMessage(historyID) }
     }
 
+    /**
+     * Deletes the messages exchanged with a contact, also those that were not sent yet. The contact
+     * and the session stay, so that messages to them never return to NIP-17.
+     */
+    @Synchronized
+    fun forgetConversation(pubkey: String) {
+        val contact = contacts.find(pubkey) ?: return
+        orNull("delete a conversation") {
+            lotl?.removeQueuedNostrMessagesFor(contact.lotlPubkey)
+                ?.mapNotNull { it.eventId }
+                ?.forEach(environment::stopPublishing)
+            contact.fingerprint?.let { lotl?.deleteConversation(it) }
+        }
+    }
+
     private fun toReceipt(lotl: Lotl, message: ReceivedMessage): LotlReceipt.Message {
         val lotlPubkey = checkNotNull(lotl.getPeerNostrPubkey(message.fingerprint))
         val contact = contacts.recordMessage(lotlPubkey, message.fingerprint)

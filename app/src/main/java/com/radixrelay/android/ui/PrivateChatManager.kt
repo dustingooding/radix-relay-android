@@ -4,6 +4,8 @@ import com.radixrelay.android.model.BitchatMessage
 import com.radixrelay.android.model.DeliveryStatus
 import com.radixrelay.android.model.mergeByTimestamp
 import com.radixrelay.android.mesh.PeerFingerprintManager
+import com.radixrelay.android.services.AppStateStore
+import com.radixrelay.android.services.SeenMessageStore
 import java.security.MessageDigest
 
 import com.radixrelay.android.mesh.BluetoothMeshService
@@ -342,6 +344,18 @@ class PrivateChatManager(
         unreadReceivedMessages.remove(peerID)
         // Also clear UI unread marker for this peer now that chat is focused/read
         try { messageManager.clearPrivateUnreadMessages(peerID) } catch (_: Exception) { }
+    }
+
+    /** Removes the messages of a chat. They count as read, so that they do not come back, but the sender is not told. */
+    fun removeChat(peerID: String, seenMessages: SeenMessageStore) {
+        if (state.getSelectedPrivateChatPeerValue() == peerID) endPrivateChat()
+        state.getPrivateChatsValue()[peerID].orEmpty()
+            .filter { it.senderPeerID == peerID }
+            .forEach { seenMessages.markRead(it.id) }
+        AppStateStore.removePrivateChat(peerID)
+        state.setPrivateChats(state.getPrivateChatsValue() - peerID)
+        state.setUnreadPrivateMessages(state.getUnreadPrivateMessagesValue() - peerID)
+        unreadReceivedMessages.remove(peerID)
     }
 
     fun cleanupDisconnectedPeer(peerID: String) {

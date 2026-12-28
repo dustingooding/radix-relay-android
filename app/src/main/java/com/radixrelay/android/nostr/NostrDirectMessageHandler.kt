@@ -15,6 +15,7 @@ import com.radixrelay.android.model.NoisePayload
 import com.radixrelay.android.model.NoisePayloadType
 import com.radixrelay.android.model.PrivateMessagePacket
 import com.radixrelay.android.services.AppStateStore
+import com.radixrelay.android.services.PrivateChatList
 import com.radixrelay.android.services.SeenMessageStore
 import com.radixrelay.android.ui.ChatState
 import com.radixrelay.android.ui.MeshDelegateHandler
@@ -49,8 +50,9 @@ class NostrDirectMessageHandler(
     private val scope = parentScope + tasks
     private val seenStore by lazy { SeenMessageStore.getInstance(application) }
     private val inbox by lazy {
-        PrivateMessageInbox(state, privateChatManager, notificationManager, seenStore)
+        PrivateMessageInbox(state, privateChatManager, notificationManager, seenStore, ::recordChat)
     }
+    private val privateChatList by lazy { PrivateChatList.getInstance(application) }
     private val lotl by lazy { LotlService.getInstance(application) }
     private val nostrTransport by lazy { NostrTransport.getInstance(application) }
     private val reportedDowngrades = java.util.Collections.synchronizedSet(mutableSetOf<String>())
@@ -219,6 +221,14 @@ class NostrDirectMessageHandler(
         recipientNickname = state.getNicknameValue(),
         senderPeerID = convKey
     )
+
+    private fun recordChat(message: BitchatMessage) {
+        val convKey = message.senderPeerID ?: return
+        val pubkey = GeohashAliasRegistry.get(convKey) ?: return
+        privateChatList.record(
+            pubkey, message.sender, NostrChatKey.geohashOf(convKey), message.timestamp.time
+        )
+    }
 
     /** Lets the UI and [NostrTransport] find the sender again from the conversation key */
     private fun registerConversation(senderPubkey: String, geohash: String = ""): String {

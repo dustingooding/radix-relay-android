@@ -8,7 +8,9 @@ class PrivateMessageInbox(
     private val state: ChatState,
     private val privateChatManager: PrivateChatManager,
     private val notificationManager: NotificationManager,
-    private val seenMessages: SeenMessageStore
+    private val seenMessages: SeenMessageStore,
+    /** Receives each message that was not read before */
+    private val recordChat: (BitchatMessage) -> Unit
 ) {
     /**
      * Relays deliver recent messages again after a restart, so only messages that are seen for the
@@ -22,6 +24,7 @@ class PrivateMessageInbox(
         seenMessages.markDelivered(message.id)
         if (peerID == chatOnScreen()) seenMessages.markRead(message.id)
         privateChatManager.handleIncomingPrivateMessage(message, wasRead)
+        if (!wasRead) recordChat(message)
 
         if (isNew) {
             notificationManager.showPrivateMessageNotification(

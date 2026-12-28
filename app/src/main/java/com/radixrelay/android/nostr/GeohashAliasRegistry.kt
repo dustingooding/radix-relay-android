@@ -43,6 +43,11 @@ object GeohashAliasRegistry {
 
     fun snapshot(): Map<String, String> = HashMap(map)
 
+    fun remove(alias: String) {
+        map.remove(alias)
+        prefs?.edit()?.remove(alias)?.apply()
+    }
+
     fun clear() {
         map.clear()
         prefs?.edit()?.clear()?.apply()

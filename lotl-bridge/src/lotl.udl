@@ -178,6 +178,9 @@ interface Lotl {
   void redirect_queued_nostr_messages(string from_key, string to_key);
 
   [Throws=LotlError]
+  sequence<NostrQueuedMessage> remove_queued_nostr_messages_for(string recipient);
+
+  [Throws=LotlError]
   NostrReceiveResult receive_from_nostr(string event_json, NostrConfig config);
 
   [Throws=LotlError]
@@ -185,6 +188,9 @@ interface Lotl {
 
   [Throws=LotlError]
   void delete_message(i64 history_id);
+
+  [Throws=LotlError]
+  void delete_conversation(string fingerprint);
 
   [Throws=LotlError]
   void record_nostr_sync(u64 subscribed_at);
