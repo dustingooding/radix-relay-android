@@ -11,6 +11,7 @@ import android.util.Log
 import com.radixrelay.android.protocol.BitchatPacket
 import com.radixrelay.android.util.AppConstants
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.*
@@ -46,6 +47,7 @@ class BluetoothGattServerManager(
     
     // State management
     private var isActive = false
+    private var advertisingJob: Job? = null
 
     /**
      * Disconnect a specific device (used by ConnectionManager to enforce overall limits)
@@ -59,8 +61,9 @@ class BluetoothGattServerManager(
     }
     
     /**
-     * Start GATT server
+     * Start GATT server. Several components call this at launch, sometimes at the same moment.
      */
+    @Synchronized
     fun start(): Boolean {
         // Respect debug setting
         try {
@@ -93,8 +96,7 @@ class BluetoothGattServerManager(
         
         connectionScope.launch {
             setupGattServer()
-            delay(300) // Brief delay to ensure GATT server is ready
-            startAdvertising()
+            advertiseAfter(300) // Brief delay to ensure GATT server is ready
         }
         
         return true
@@ -103,7 +105,9 @@ class BluetoothGattServerManager(
     /**
      * Stop GATT server
      */
+    @Synchronized
     fun stop() {
+        advertisingJob?.cancel()
         if (!isActive) {
             // Idempotent stop
             stopAdvertising()
@@ -321,6 +325,7 @@ class BluetoothGattServerManager(
      * Start advertising
      */
     @Suppress("DEPRECATION")
+    @Synchronized
     private fun startAdvertising() {
         // Respect debug setting
         val enabled = try { com.radixrelay.android.ui.debug.DebugSettingsManager.getInstance().gattServerEnabled.value } catch (_: Exception) { true }
@@ -399,6 +404,7 @@ class BluetoothGattServerManager(
      * Stop advertising
      */
     @Suppress("DEPRECATION")
+    @Synchronized
     private fun stopAdvertising() {
         if (!permissionManager.hasBluetoothPermissions() || bleAdvertiser == null) return
         try {
@@ -419,9 +425,16 @@ class BluetoothGattServerManager(
             return
         }
 
-        connectionScope.launch {
+        advertiseAfter(100)
+    }
+
+    /** Replaces the current advertisement, and any that is about to start */
+    @Synchronized
+    private fun advertiseAfter(delayMs: Long) {
+        advertisingJob?.cancel()
+        advertisingJob = connectionScope.launch {
             stopAdvertising()
-            delay(100)
+            delay(delayMs)
             startAdvertising()
         }
     }
