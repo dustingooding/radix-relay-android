@@ -38,7 +38,8 @@ class BluetoothGattClientManager(
     private val bluetoothManager: BluetoothManager = 
         context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
     private val bluetoothAdapter: BluetoothAdapter? = bluetoothManager.adapter
-    private val bleScanner: BluetoothLeScanner? = bluetoothAdapter?.bluetoothLeScanner
+    // Null while Bluetooth is off, so it cannot be stored
+    private val bleScanner: BluetoothLeScanner? get() = bluetoothAdapter?.bluetoothLeScanner
     
     /**
      * Public: Connect to a device by MAC address (for debug UI)
@@ -275,7 +276,7 @@ class BluetoothGattClientManager(
             lastScanStartTime = currentTime
             isCurrentlyScanning = true
             
-            bleScanner.startScan(scanFilters, powerManager.getScanSettings(), scanCallback)
+            bleScanner?.startScan(scanFilters, powerManager.getScanSettings(), scanCallback)
             Log.d(TAG, "BLE scan started successfully")
         } catch (e: Exception) {
             Log.e(TAG, "Exception starting scan: ${e.message}")
@@ -288,12 +289,12 @@ class BluetoothGattClientManager(
      */
     @Suppress("DEPRECATION")
     private fun stopScanning() {
-        if (!permissionManager.hasBluetoothPermissions() || bleScanner == null) return
+        if (!permissionManager.hasBluetoothPermissions()) return
         
         if (isCurrentlyScanning) {
             try {
                 scanCallback?.let { 
-                    bleScanner.stopScan(it)
+                    bleScanner?.stopScan(it)
                     Log.d(TAG, "BLE scan stopped successfully")
                 }
             } catch (e: Exception) {
