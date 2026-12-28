@@ -270,6 +270,14 @@ class RelayReconnectionTest {
     }
 
     @Test
+    fun `reset does not connect relays that nobody asked for`() = runTest {
+        relayManager().resetAllConnections()
+        runCurrent()
+
+        assertTrue(sockets.isEmpty())
+    }
+
+    @Test
     fun `event sent on a dead connection is sent again on the next one`() = runTest {
         val relays = connectedRelayManager()
         relays.sendEvent(event)

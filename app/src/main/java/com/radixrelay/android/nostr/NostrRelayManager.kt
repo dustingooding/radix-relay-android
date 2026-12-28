@@ -234,6 +234,7 @@ class NostrRelayManager internal constructor(
     // --- Internal helpers ---
 
     private fun ensureConnectionsFor(relayUrls: Set<String>) {
+        shouldBeConnected = true
         // Ensure relays are tracked for UI/status
         relayUrls.forEach { url ->
             if (relaysList.none { it.url == url }) {
@@ -476,8 +477,10 @@ class NostrRelayManager internal constructor(
      * Reset all relay connections
      * This will automatically restore all subscriptions when reconnected.
      * A relay that refuses us keeps its retry delay, because the reset does not change its answer.
+     * Does nothing if nobody has asked for connections yet.
      */
     fun resetAllConnections() {
+        if (!shouldBeConnected) return
         disconnect()
         
         relaysList.filterNot { it.isRefusing }.forEach { relay ->
@@ -491,9 +494,7 @@ class NostrRelayManager internal constructor(
     }
     
     /** Call when the device has moved to another network, where the old connections are dead */
-    fun onNetworkChanged() {
-        if (shouldBeConnected) resetAllConnections()
-    }
+    fun onNetworkChanged() = resetAllConnections()
 
     /**
      * Force re-establishment of all subscriptions on currently connected relays

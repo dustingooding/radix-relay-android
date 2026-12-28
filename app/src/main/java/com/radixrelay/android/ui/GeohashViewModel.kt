@@ -157,6 +157,7 @@ class GeohashViewModel(
 
     fun cancelIncomingMessages() = dmHandler.cancelAll()
 
+    /** Call [initialize] afterwards to continue with a new identity */
     fun panicReset() {
         repo.clearAll()
         GeohashAliasRegistry.clear()
@@ -173,7 +174,6 @@ class GeohashViewModel(
         globalPresenceJob?.cancel()
         globalPresenceJob = null
         try { NostrIdentityBridge.clearAllAssociations(getApplication()) } catch (_: Exception) {}
-        initialize()
     }
 
     private suspend fun broadcastPresence(geohash: String) {
