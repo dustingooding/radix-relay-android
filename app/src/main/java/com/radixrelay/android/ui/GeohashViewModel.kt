@@ -55,6 +55,7 @@ class GeohashViewModel(
         state = state,
         privateChatManager = privateChatManager,
         meshDelegateHandler = meshDelegateHandler,
+        notificationManager = notificationManager,
         parentScope = viewModelScope,
         repo = repo,
         dataManager = dataManager
@@ -400,11 +401,14 @@ class GeohashViewModel(
     }
 
     override fun onStart(owner: LifecycleOwner) {
+        notificationManager.setAppBackgroundState(false)
+        dmHandler.readOpenChat()
         Log.d(TAG, "🌍 App foregrounded: Resuming sampling for ${activeSamplingGeohashes.size} geohashes")
         activeSamplingGeohashes.forEach { performSubscribeSampling(it) }
     }
 
     override fun onStop(owner: LifecycleOwner) {
+        notificationManager.setAppBackgroundState(true)
         Log.d(TAG, "🌍 App backgrounded: Pausing sampling for ${activeSamplingGeohashes.size} geohashes")
         activeSamplingGeohashes.forEach { subscriptionManager.unsubscribe("sampling-$it") }
     }

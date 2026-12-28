@@ -9,7 +9,10 @@ import com.google.gson.Gson
  * Persistent store for message IDs we've already acknowledged (DELIVERED) or READ.
  * Limits to last MAX_IDS entries per set to avoid memory bloat.
  */
-class SeenMessageStore private constructor(private val context: Context) {
+class SeenMessageStore internal constructor(
+    private val loadStored: () -> String?,
+    private val store: (String) -> Unit
+) {
     companion object {
         private const val TAG = "SeenMessageStore"
         private const val STORAGE_KEY = "seen_message_store_v1"
@@ -18,13 +21,20 @@ class SeenMessageStore private constructor(private val context: Context) {
         @Volatile private var INSTANCE: SeenMessageStore? = null
         fun getInstance(appContext: Context): SeenMessageStore {
             return INSTANCE ?: synchronized(this) {
-                INSTANCE ?: SeenMessageStore(appContext.applicationContext).also { INSTANCE = it }
+                INSTANCE ?: create(appContext.applicationContext).also { INSTANCE = it }
             }
+        }
+
+        private fun create(context: Context): SeenMessageStore {
+            val secure = SecureIdentityStateManager(context)
+            return SeenMessageStore(
+                loadStored = { secure.getSecureValue(STORAGE_KEY) },
+                store = { secure.storeSecureValue(STORAGE_KEY, it) }
+            )
         }
     }
 
     private val gson = Gson()
-    private val secure = SecureIdentityStateManager(context)
 
     private val delivered = LinkedHashSet<String>(MAX_IDS)
     private val read = LinkedHashSet<String>(MAX_IDS)
@@ -66,7 +76,7 @@ class SeenMessageStore private constructor(private val context: Context) {
 
     @Synchronized private fun load() {
         try {
-            val json = secure.getSecureValue(STORAGE_KEY) ?: return
+            val json = loadStored() ?: return
             val data = gson.fromJson(json, StorePayload::class.java) ?: return
             delivered.clear(); read.clear()
             data.delivered.takeLast(MAX_IDS).forEach { delivered.add(it) }
@@ -81,7 +91,7 @@ class SeenMessageStore private constructor(private val context: Context) {
         try {
             val payload = StorePayload(delivered.toList(), read.toList())
             val json = gson.toJson(payload)
-            secure.storeSecureValue(STORAGE_KEY, json)
+            store(json)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to persist SeenMessageStore: ${e.message}")
         }
