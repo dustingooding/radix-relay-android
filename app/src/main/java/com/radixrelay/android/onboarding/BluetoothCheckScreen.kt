@@ -26,6 +26,7 @@ fun BluetoothCheckScreen(
     status: BluetoothStatus,
     onEnableBluetooth: () -> Unit,
     onRetry: () -> Unit,
+    onContinueWithoutBluetooth: () -> Unit,
     isLoading: Boolean = false
 ) {
     val colorScheme = MaterialTheme.colorScheme
@@ -39,12 +40,14 @@ fun BluetoothCheckScreen(
                 BluetoothDisabledContent(
                     onEnableBluetooth = onEnableBluetooth,
                     onRetry = onRetry,
+                    onContinueWithoutBluetooth = onContinueWithoutBluetooth,
                     colorScheme = colorScheme,
                     isLoading = isLoading
                 )
             }
             BluetoothStatus.NOT_SUPPORTED -> {
                 BluetoothNotSupportedContent(
+                    onContinueWithoutBluetooth = onContinueWithoutBluetooth,
                     colorScheme = colorScheme
                 )
             }
@@ -59,6 +62,7 @@ fun BluetoothCheckScreen(
 
 @Composable
 private fun BluetoothDisabledContent(
+    onContinueWithoutBluetooth: () -> Unit,
     onEnableBluetooth: () -> Unit,
     onRetry: () -> Unit,
     colorScheme: ColorScheme,
@@ -141,6 +145,8 @@ private fun BluetoothDisabledContent(
                     )
                 }
 
+                ContinueWithoutBluetoothButton(onContinueWithoutBluetooth)
+
                 //Since we are automatically checking bluetooth state -- commented
 
 //                OutlinedButton(
@@ -162,6 +168,7 @@ private fun BluetoothDisabledContent(
 
 @Composable
 private fun BluetoothNotSupportedContent(
+    onContinueWithoutBluetooth: () -> Unit,
     colorScheme: ColorScheme
 ) {
     Column(
@@ -209,6 +216,8 @@ private fun BluetoothNotSupportedContent(
                 textAlign = TextAlign.Center
             )
         }
+
+        ContinueWithoutBluetoothButton(onContinueWithoutBluetooth)
     }
 }
 

@@ -35,50 +35,23 @@ class MeshForegroundService : Service() {
         const val ACTION_UPDATE_NOTIFICATION = "com.radixrelay.android.service.UPDATE_NOTIFICATION"
         const val ACTION_NOTIFICATION_PERMISSION_GRANTED = "com.radixrelay.android.action.NOTIFICATION_PERMISSION_GRANTED"
 
-        fun start(context: Context) {
-            val intent = Intent(context, MeshForegroundService::class.java).apply { action = ACTION_START }
-
-            // On API >= 26, avoid background-service start restrictions by using startForegroundService
-            // only when we can actually post a notification (Android 13+ requires runtime notif permission)
-            val bgEnabled = MeshServicePreferences.isBackgroundEnabled(true)
-            val hasNotifPerm = hasNotificationPermissionStatic(context)
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                if (bgEnabled && hasNotifPerm) {
-                    context.startForegroundService(intent)
-                } else {
-                    // Do not attempt to start a background service from headless context without notif permission
-                    // or when background is disabled, to avoid BackgroundServiceStartNotAllowedException.
-                    android.util.Log.i(
-                        "MeshForegroundService",
-                        "Not starting service on API>=26 (bgEnabled=$bgEnabled, hasNotifPerm=$hasNotifPerm)"
-                    )
-                }
-            } else {
-                if (bgEnabled) {
-                    context.startService(intent)
-                } else {
-                    android.util.Log.i("MeshForegroundService", "Background disabled; not starting service (pre-O)")
-                }
-            }
-        }
+        fun start(context: Context) = startAsForeground(context, ACTION_START)
 
         /**
          * Helper to be invoked right after POST_NOTIFICATIONS is granted to try
          * promoting/starting the foreground service immediately without polling.
          */
-        fun onNotificationPermissionGranted(context: Context) {
-            // If background is enabled and permission now granted, start/promo service
-            val hasNotifPerm = hasNotificationPermissionStatic(context)
-            if (!MeshServicePreferences.isBackgroundEnabled(true) || !hasNotifPerm) return
+        fun onNotificationPermissionGranted(context: Context) =
+            startAsForeground(context, ACTION_UPDATE_NOTIFICATION)
 
-            val intent = Intent(context, MeshForegroundService::class.java).apply { action = ACTION_UPDATE_NOTIFICATION }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                // Safe now that we can show a notification
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+        /** Android stops the app if a service that is started like this does not reach the foreground */
+        private fun startAsForeground(context: Context, serviceAction: String) {
+            if (!shouldStartAsForeground(context)) {
+                Log.i("MeshForegroundService", "Not starting service: disabled, or a permission is missing")
+                return
             }
+            val intent = Intent(context, MeshForegroundService::class.java).apply { action = serviceAction }
+            androidx.core.content.ContextCompat.startForegroundService(context, intent)
         }
 
         fun stop(context: Context) {

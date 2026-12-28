@@ -27,6 +27,7 @@ fun LocationCheckScreen(
     status: LocationStatus,
     onEnableLocation: () -> Unit,
     onRetry: () -> Unit,
+    onContinueWithoutBluetooth: () -> Unit,
     isLoading: Boolean = false
 ) {
     val colorScheme = MaterialTheme.colorScheme
@@ -40,12 +41,14 @@ fun LocationCheckScreen(
                 LocationDisabledContent(
                     onEnableLocation = onEnableLocation,
                     onRetry = onRetry,
+                    onContinueWithoutBluetooth = onContinueWithoutBluetooth,
                     colorScheme = colorScheme,
                     isLoading = isLoading
                 )
             }
             LocationStatus.NOT_AVAILABLE -> {
                 LocationNotAvailableContent(
+                    onContinueWithoutBluetooth = onContinueWithoutBluetooth,
                     colorScheme = colorScheme
                 )
             }
@@ -60,6 +63,7 @@ fun LocationCheckScreen(
 
 @Composable
 private fun LocationDisabledContent(
+    onContinueWithoutBluetooth: () -> Unit,
     onEnableLocation: () -> Unit,
     onRetry: () -> Unit,
     colorScheme: ColorScheme,
@@ -185,6 +189,7 @@ private fun LocationDisabledContent(
                         modifier = Modifier.padding(vertical = 4.dp)
                     )
                 }
+                ContinueWithoutBluetoothButton(onContinueWithoutBluetooth)
             }
         }
     }
@@ -192,6 +197,7 @@ private fun LocationDisabledContent(
 
 @Composable
 private fun LocationNotAvailableContent(
+    onContinueWithoutBluetooth: () -> Unit,
     colorScheme: ColorScheme
 ) {
     Column(
@@ -233,6 +239,8 @@ private fun LocationNotAvailableContent(
                 textAlign = TextAlign.Center
             )
         }
+
+        ContinueWithoutBluetoothButton(onContinueWithoutBluetooth)
     }
 }
 
