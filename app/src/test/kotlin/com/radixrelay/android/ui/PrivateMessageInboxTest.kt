@@ -160,6 +160,18 @@ class PrivateMessageInboxTest {
     }
 
     @Test
+    fun `message that caused a notification while the app was closed is unread but not notified again`() {
+        seen.markNotified("1")
+
+        launchApp()
+        notifications.setAppBackgroundState(true)
+        inbox.receive(message("1"))
+
+        assertTrue(shownNotifications().isEmpty())
+        assertEquals(setOf(PEER), state.getUnreadPrivateMessagesValue())
+    }
+
+    @Test
     fun `unread message that is restored after a restart is unread but not notified again`() {
         notifications.setAppBackgroundState(true)
         inbox.receive(message("1"))

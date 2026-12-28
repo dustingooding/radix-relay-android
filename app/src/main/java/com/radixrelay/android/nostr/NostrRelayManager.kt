@@ -330,6 +330,11 @@ class NostrRelayManager internal constructor(
     fun isConnectedToAny(relayUrls: List<String>): Boolean =
         relaysList.any { it.isConnected && it.url in relayUrls }
 
+    /** Whether a connected relay has not accepted one of our events yet */
+    fun isWaitingForRelays(): Boolean = synchronized(messageQueueLock) {
+        messageQueue.any { pending -> isConnectedToAny(pending.unansweredRelays.keys.toList()) }
+    }
+
     /**
      * Send an event to specified relays (or all if none specified)
      */

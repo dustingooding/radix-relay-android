@@ -9,6 +9,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.viewModelScope
 import com.radixrelay.android.lotl.LotlService
+import com.radixrelay.android.service.MeshForegroundService
 import com.radixrelay.android.nostr.GeohashMessageHandler
 import com.radixrelay.android.nostr.GeohashRepository
 import com.radixrelay.android.nostr.NostrDirectMessageHandler
@@ -180,6 +181,8 @@ class GeohashViewModel(
     }
 
     private suspend fun broadcastPresence(geohash: String) {
+        // A background check wakes the app for a moment, which must not tell others where we are
+        if (!isAppInForeground() && !MeshForegroundService.isKeepingAppAwake) return
         try {
             val identity = NostrIdentityBridge.deriveIdentity(geohash, getApplication())
             val event = NostrProtocol.createGeohashPresenceEvent(geohash, identity)

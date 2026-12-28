@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import com.radixrelay.android.mesh.BluetoothMeshDelegate
 import com.radixrelay.android.mesh.BluetoothMeshService
 import com.radixrelay.android.service.MeshServiceHolder
+import com.radixrelay.android.service.MessageCheckSchedule
 import com.radixrelay.android.model.BitchatMessage
 import com.radixrelay.android.model.BitchatMessageType
 import com.radixrelay.android.model.ReadReceipt
@@ -161,7 +162,10 @@ class ChatViewModel(
         notificationManager = notificationManager
     )
 
-    private val nostrGate = NostrGate(application, geohashViewModel::initialize)
+    private val nostrGate = NostrGate(application) {
+        geohashViewModel.initialize()
+        MessageCheckSchedule.start(application)
+    }
 
     val messages: StateFlow<List<BitchatMessage>> = state.messages
     val connectedPeers: StateFlow<List<String>> = state.connectedPeers
@@ -949,6 +953,7 @@ class ChatViewModel(
         Log.w(TAG, "🚨 PANIC MODE ACTIVATED - Clearing all sensitive data")
         
         // Stop the sources of messages before clearing what they delivered
+        MessageCheckSchedule.stop(getApplication())
         clearAllMeshServiceData()
         geohashViewModel.cancelIncomingMessages()
         com.radixrelay.android.services.MessageRouter.tryGetInstance()?.clearQueuedMessages()
