@@ -463,6 +463,11 @@
 
 
   <!-- Radix Relay contacts, identified by an RDX fingerprint -->
+  <string name="private_chats">Private chats</string>
+  <string name="private_chat_location">location chat #%1$s · %2$s</string>
+  <string name="private_chat_remove">Remove chat with %1$s?</string>
+  <string name="private_chat_remove_explanation">This deletes the entry and the messages on this phone, also unread ones and those that were not sent yet. They can still write to you.</string>
+  <string name="private_chat_remove_confirm">Remove</string>
   <string name="lotl_contacts">Radix Relay contacts</string>
   <string name="lotl_contacts_empty">No contacts yet</string>
   <string name="lotl_add_contact">Add contact</string>

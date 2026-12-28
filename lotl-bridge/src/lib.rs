@@ -498,6 +498,17 @@ impl Lotl {
         Ok(())
     }
 
+    /// Removes and returns the queued messages for a recipient, whose events must not be published
+    /// anymore
+    #[cfg(feature = "nostr")]
+    pub fn remove_queued_nostr_messages_for(
+        &self,
+        recipient: String,
+    ) -> Result<Vec<NostrQueuedMessage>, LotlError> {
+        let removed = self.inner.lock().unwrap().remove_queued_nostr_messages_for(&recipient)?;
+        Ok(removed.into_iter().map(NostrQueuedMessage::from).collect())
+    }
+
     /// Decrypts an event and stores its message, both or neither
     #[cfg(feature = "nostr")]
     pub fn receive_from_nostr(
@@ -527,6 +538,14 @@ impl Lotl {
         let connection = self.inner.lock().unwrap().connection();
         let messages = message_history::get_received_messages(&connection.lock().unwrap())?;
         Ok(messages.into_iter().map(ReceivedMessage::from).collect())
+    }
+
+    /// Deletes the received messages of a contact, and that there was a conversation
+    #[cfg(feature = "nostr")]
+    pub fn delete_conversation(&self, fingerprint: String) -> Result<(), LotlError> {
+        let connection = self.inner.lock().unwrap().connection();
+        let result = message_history::delete_conversation(&connection.lock().unwrap(), &fingerprint);
+        Ok(result?)
     }
 
     #[cfg(feature = "nostr")]

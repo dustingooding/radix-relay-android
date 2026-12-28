@@ -51,7 +51,7 @@ class LotlMessengerTest {
             if (relayAnswers) messenger.onAccepted(event.id)
         }
         override fun publishMessage(event: NostrEvent) = publish(event)
-        override fun stopPublishing(eventID: String) = Unit
+        override fun stopPublishing(eventID: String) { published.removeAll { it.id == eventID } }
         override fun watchBundles(authors: List<String>) { watchedAuthors = authors }
         override fun onBundleStale() { staleBundles++ }
         override fun onSent(messageID: String) { sent += messageID }
@@ -471,6 +471,34 @@ class LotlMessengerTest {
         bob.launch().start()
 
         assertEquals(listOf(unread), bob.messenger.unreadMessages())
+    }
+
+    @Test
+    fun `forgotten conversation leaves no messages, but the contact stays`() {
+        val alice = device("alice", 'a')
+        val bob = device("bob", 'b')
+        val carol = device("carol", 'c')
+        befriend(alice, bob)
+        befriend(carol, bob)
+        alice.send(bob, "unread")
+        carol.send(bob, "from carol")
+        val fromAlice = bob.receiveFrom(alice).single()
+        val fromCarol = bob.receiveFrom(carol).single()
+        bob.relayAnswers = false
+        bob.send(alice, "unanswered")
+        assertEquals(1, bob.messages().size)
+
+        bob.messenger.forgetConversation(alice.accountPubkey)
+
+        assertTrue(bob.messages().isEmpty())
+        bob.launch().start()
+        assertTrue(bob.messages().isEmpty())
+        assertEquals(listOf(fromCarol), bob.messenger.unreadMessages())
+        assertEquals(fromAlice.contact, bob.contact(alice))
+
+        bob.relayAnswers = true
+        alice.send(bob, "again")
+        assertEquals("packet:again", bob.receiveFrom(alice).single().text)
     }
 
     @Test

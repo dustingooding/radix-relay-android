@@ -28,6 +28,7 @@ class ClosedAppNotifierTest {
     private val application = RuntimeEnvironment.getApplication()
     private val seen = SeenMessageStore({ null }, { })
     private val blocked = mutableSetOf<String>()
+    private val recorded = mutableListOf<Triple<String, String, Long>>()
     private val lotlContacts = mutableMapOf<String, LotlContact>()
 
     private val notifier = ClosedAppNotifier(
@@ -39,7 +40,8 @@ class ClosedAppNotifierTest {
         ),
         isBlocked = blocked::contains,
         findLotlContact = lotlContacts::get,
-        nicknameOf = { null }
+        nicknameOf = { null },
+        recordChat = { pubkey, name, sentAtMs -> recorded += Triple(pubkey, name, sentAtMs) }
     )
 
     private val shown: List<Notification>
@@ -66,26 +68,27 @@ class ClosedAppNotifierTest {
 
     @Test
     fun `NIP-17 message causes one notification, although every check receives it again`() {
-        notifier.onNip17Message("event", ALICE, packet("hello"))
-        notifier.onNip17Message("copy", ALICE, packet("hello"))
+        notifier.onNip17Message("event", ALICE, packet("hello"), 5)
+        notifier.onNip17Message("copy", ALICE, packet("hello"), 5)
 
         assertEquals(1, shown.size)
         assertTrue(!seen.isNew("message"))
+        assertEquals(listOf(Triple(ALICE, "anon", 5L)), recorded)
     }
 
     @Test
     fun `message that the app has shown before causes no notification`() {
         seen.markDelivered("message")
 
-        notifier.onNip17Message("event", ALICE, packet("hello"))
+        notifier.onNip17Message("event", ALICE, packet("hello"), 5)
 
         assertTrue(shown.isEmpty())
     }
 
     @Test
     fun `nothing to read means no notification`() {
-        notifier.onNip17Message("1", ALICE, "lotl1:{}")
-        notifier.onNip17Message("2", ALICE, packet("[FAVORITED]:npub1"))
+        notifier.onNip17Message("1", ALICE, "lotl1:{}", 5)
+        notifier.onNip17Message("2", ALICE, packet("[FAVORITED]:npub1"), 5)
         val receipt = NostrEmbeddedBitChat.encodeAckForNostrNoRecipient(
             NoisePayloadType.READ_RECEIPT, "message", "0123456789abcdef"
         )!!
@@ -99,16 +102,17 @@ class ClosedAppNotifierTest {
         blocked += ALICE
 
         notifier.onLotlMessage(lotlMessage("hello"))
-        notifier.onNip17Message("event", ALICE, packet("hello"))
+        notifier.onNip17Message("event", ALICE, packet("hello"), 5)
 
         assertTrue(shown.isEmpty())
+        assertTrue(recorded.isEmpty())
     }
 
     @Test
     fun `NIP-17 message in the name of a lotl contact causes no notification`() {
         lotlContacts[ALICE] = LotlContact(lotlPubkey = "b".repeat(64), accountPubkey = ALICE, hasWritten = true)
 
-        notifier.onNip17Message("event", ALICE, packet("hello"))
+        notifier.onNip17Message("event", ALICE, packet("hello"), 5)
 
         assertTrue(shown.isEmpty())
     }

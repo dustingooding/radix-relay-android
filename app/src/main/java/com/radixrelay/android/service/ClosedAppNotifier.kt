@@ -20,21 +20,23 @@ class ClosedAppNotifier(
     private val notifications: NotificationManager,
     private val isBlocked: (pubkey: String) -> Boolean,
     private val findLotlContact: (pubkey: String) -> LotlContact?,
-    private val nicknameOf: (pubkey: String) -> String?
+    private val nicknameOf: (pubkey: String) -> String?,
+    private val recordChat: (pubkey: String, name: String, sentAtMs: Long) -> Unit
 ) {
     fun onLotlMessage(message: LotlReceipt.Message) = notify(
         senderPubkey = message.contact.conversationPubkey,
         senderName = message.contact.displayName,
         eventID = message.messageID,
         text = message.text,
+        sentAtMs = message.sentAtMs,
         payload = EmbeddedPacket.decode(message.text)
     )
 
     /** The app ignores plain text over NIP-17, and refuses NIP-17 from contacts who use lotl */
-    fun onNip17Message(eventID: String, senderPubkey: String, text: String) {
+    fun onNip17Message(eventID: String, senderPubkey: String, text: String, sentAtMs: Long) {
         val payload = EmbeddedPacket.decode(text) ?: return
         if (findLotlContact(senderPubkey)?.hasWritten == true) return
-        notify(senderPubkey, "anon", eventID, text, payload)
+        notify(senderPubkey, "anon", eventID, text, sentAtMs, payload)
     }
 
     private fun notify(
@@ -42,16 +44,19 @@ class ClosedAppNotifier(
         senderName: String,
         eventID: String,
         text: String,
+        sentAtMs: Long,
         payload: NoisePayload?
     ) {
         if (isBlocked(senderPubkey)) return
         val messageID = EmbeddedPacket.shownMessageID(eventID, payload) ?: return
         if (!seenMessages.isNew(messageID)) return
 
+        val name = nicknameOf(senderPubkey) ?: senderName
         seenMessages.markNotified(messageID)
+        recordChat(senderPubkey, name, sentAtMs)
         notifications.showPrivateMessageNotification(
             senderPeerID = NostrChatKey.forAccount(senderPubkey),
-            senderNickname = nicknameOf(senderPubkey) ?: senderName,
+            senderNickname = name,
             messageContent = preview(text, payload)
         )
     }

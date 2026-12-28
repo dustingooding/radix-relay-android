@@ -27,11 +27,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Date
 import kotlin.random.Random
+import com.radixrelay.android.services.PrivateChatEntry
+import com.radixrelay.android.services.PrivateChatList
 import com.radixrelay.android.services.SeenMessageStore
 import com.radixrelay.android.services.VerificationService
 import com.radixrelay.android.identity.SecureIdentityStateManager
 import com.radixrelay.android.lotl.LotlContact
 import com.radixrelay.android.lotl.LotlService
+import com.radixrelay.android.lotl.nostrPubkeyHex
 import com.radixrelay.android.noise.NoiseSession
 import com.radixrelay.android.nostr.GeohashAliasRegistry
 import com.radixrelay.android.onboarding.NostrGate
@@ -455,6 +458,39 @@ class ChatViewModel(
         showPrivateChatSheet(contact.conversationKey)
         hideMeshPeerList()
     }
+
+    // MARK: - Private Chats over Nostr
+
+    private val privateChatList by lazy { PrivateChatList.getInstance(getApplication()) }
+    val privateChatEntries: StateFlow<List<PrivateChatEntry>> get() = privateChatList.all
+
+    fun openPrivateChat(entry: PrivateChatEntry) {
+        geohashViewModel.resumeChat(entry)
+        showPrivateChatSheet(entry.conversationKey)
+        hideMeshPeerList()
+    }
+
+    /** Removes the entry and its messages. lotl contacts stay known, so that they never fall back to NIP-17. */
+    fun removePrivateChat(entry: PrivateChatEntry) {
+        privateChatManager.removeChat(entry.conversationKey, SeenMessageStore.getInstance(getApplication()))
+        clearNotificationsForSender(entry.conversationKey)
+        geohashViewModel.forgetChat(entry)
+        if (entry.geohash == null) lotl.forgetConversation(entry.pubkey)
+        privateChatList.remove(entry)
+    }
+
+    /** What the user calls someone, or else what they call themselves */
+    fun nameOf(entry: PrivateChatEntry): String {
+        if (entry.geohash != null) return entry.uniqueName
+        val favorite = FavoritesPersistenceService.shared.getOurFavorites()
+            .firstOrNull { it.nostrPubkeyHex() == entry.pubkey }
+        return favorite?.peerNickname ?: lotl.findContact(entry.pubkey)?.displayName ?: entry.uniqueName
+    }
+
+    fun nameOfPrivateChat(conversationKey: String): String =
+        privateChatEntries.value.firstOrNull { it.conversationKey == conversationKey }?.let(::nameOf)
+            ?: peerNicknames.value[conversationKey]
+            ?: conversationKey.removePrefix("nostr_").take(12)
 
     fun acceptOfferedKey(contact: LotlContact) = lotl.acceptOfferedKey(contact)
 
@@ -969,6 +1005,7 @@ class ChatViewModel(
         try {
             com.radixrelay.android.services.SeenMessageStore.getInstance(getApplication()).clear()
         } catch (_: Exception) { }
+        privateChatList.clear()
         
         // Clear all cryptographic data
         clearAllCryptographicData()

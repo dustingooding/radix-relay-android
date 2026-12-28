@@ -53,6 +53,10 @@ object AppStateStore {
         }
     }
 
+    fun removePrivateChat(peerID: String) {
+        synchronized(this) { _privateMessages.value = _privateMessages.value - peerID }
+    }
+
     private fun statusPriority(status: DeliveryStatus?): Int = when (status) {
         null -> 0
         is DeliveryStatus.Sending -> 1

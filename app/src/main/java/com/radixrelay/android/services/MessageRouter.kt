@@ -2,6 +2,7 @@ package com.radixrelay.android.services
 
 import android.content.Context
 import android.util.Log
+import com.radixrelay.android.lotl.canReceiveOverNostr
 import com.radixrelay.android.mesh.BluetoothMeshService
 import com.radixrelay.android.nostr.GeohashAliasRegistry
 import com.radixrelay.android.nostr.NostrRoute
@@ -140,16 +141,17 @@ class MessageRouter private constructor(
     }
 
     private fun canSendViaNostr(peerID: String): Boolean {
+        val usesLotl = { pubkey: String -> nostr.isLotlContact(pubkey) }
         return try {
             // Full Noise key hex
             if (peerID.length == 64 && peerID.matches(Regex("^[0-9a-fA-F]+$"))) {
                 val noiseKey = hexToBytes(peerID)
                 val fav = com.radixrelay.android.favorites.FavoritesPersistenceService.shared.getFavoriteStatus(noiseKey)
-                fav?.isMutual == true && fav.peerNostrPublicKey != null
+                fav?.canReceiveOverNostr(usesLotl) == true
             } else if (peerID.length == 16 && peerID.matches(Regex("^[0-9a-fA-F]+$"))) {
                 // Ephemeral 16-hex mesh ID: resolve via prefix match in favorites
                 val fav = com.radixrelay.android.favorites.FavoritesPersistenceService.shared.getFavoriteStatus(peerID)
-                fav?.isMutual == true && fav.peerNostrPublicKey != null
+                fav?.canReceiveOverNostr(usesLotl) == true
             } else {
                 false
             }

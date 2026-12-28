@@ -174,6 +174,8 @@ fun MeshPeerListSheet(
                         }
                     }
 
+                    item(key = "private_chats") { PrivateChatsSection(viewModel) }
+
                     item(key = "lotl_contacts") { LotlContactsSection(viewModel) }
                 }
 
@@ -784,11 +786,11 @@ fun PrivateChatSheet(
             lotlContact.displayName
         } else if (isNostrPeer) {
             val gh = NostrChatKey.geohashOf(peerID)
-            val fullPubkey = GeohashAliasRegistry.get(peerID) ?: ""
-            val name = if (fullPubkey.isNotEmpty()) {
-                viewModel.geohashViewModel.displayNameForGeohashConversation(fullPubkey, gh.orEmpty())
-            } else {
-                peerNicknames[peerID] ?: "unknown"
+            val fullPubkey = GeohashAliasRegistry.get(peerID)
+            val name = when {
+                gh == null -> viewModel.nameOfPrivateChat(peerID)
+                fullPubkey != null -> viewModel.geohashViewModel.displayNameForGeohashConversation(fullPubkey, gh)
+                else -> peerNicknames[peerID] ?: "unknown"
             }
             if (gh != null) "#$gh/@$name" else name
         } else {
