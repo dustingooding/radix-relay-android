@@ -45,6 +45,7 @@
   <string name="notification_active_peers_title">👥 bitchatters nearby!</string>
   <string name="notification_active_peers_one">1 person around</string>
   <string name="notification_active_peers_many">%1$d people around</string>
+  <string name="notification_new_message">New message</string>
   <string name="notification_new_messages">New Messages</string>
   <string name="notification_new_location_messages">New Location Messages</string>
   <string name="notification_mentions_in">Mentioned in %1$s</string>
@@ -158,6 +159,8 @@
   <string name="cd_teleport">Teleport</string>
   <string name="cd_selected">Selected</string>
   <string name="notification_action_quit_bitchat">Quit bitchat</string>
+  <string name="about_notification_details_title">show sender and text in notifications</string>
+  <string name="about_notification_details_desc">off: notifications say only \"New message\". on: anyone who sees your notifications can read them, also on the lock screen, unless your phone hides sensitive notifications there.</string>
   <string name="about_background_title">run in background</string>
   <string name="about_background_desc">keep mesh active when app is closed (foreground service)</string>
   <string name="cd_leave_channel">Leave channel</string>
