@@ -254,7 +254,7 @@ class MeshForegroundService : Service() {
     }
 
     private fun hasAllRequiredPermissions(): Boolean {
-        // For starting FGS with connectedDevice|dataSync, we need:
+        // For starting FGS with connectedDevice, we need:
         // - Foreground service permissions (declared in manifest)
         // - One of the device-related permissions (we request BL perms at runtime)
         // - On Android 13+, POST_NOTIFICATIONS to actually show notification
