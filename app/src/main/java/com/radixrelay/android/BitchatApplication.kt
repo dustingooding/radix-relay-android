@@ -37,11 +37,6 @@ class BitchatApplication : Application() {
             com.radixrelay.android.favorites.FavoritesPersistenceService.initialize(this)
         } catch (_: Exception) { }
 
-        // Warm up Nostr identity to ensure npub is available for favorite notifications
-        try {
-            com.radixrelay.android.nostr.NostrIdentityBridge.getCurrentNostrIdentity(this)
-        } catch (_: Exception) { }
-
         // Initialize theme preference
         ThemePreferenceManager.init(this)
 

@@ -30,6 +30,7 @@ import com.radixrelay.android.lotl.LotlContact
 import com.radixrelay.android.lotl.LotlService
 import com.radixrelay.android.noise.NoiseSession
 import com.radixrelay.android.nostr.GeohashAliasRegistry
+import com.radixrelay.android.onboarding.NostrGate
 import com.radixrelay.android.util.dataFromHexString
 import com.radixrelay.android.util.hexEncodedString
 import java.security.MessageDigest
@@ -146,9 +147,7 @@ class ChatViewModel(
         notificationManager = notificationManager
     )
 
-
-
-
+    private val nostrGate = NostrGate(application, geohashViewModel::initialize)
 
     val messages: StateFlow<List<BitchatMessage>> = state.messages
     val connectedPeers: StateFlow<List<String>> = state.connectedPeers
@@ -288,8 +287,7 @@ class ChatViewModel(
             }
         }
         
-        // Initialize new geohash architecture
-        geohashViewModel.initialize()
+        nostrGate.openIfOnboarded()
 
         // Initialize favorites persistence service
         com.radixrelay.android.favorites.FavoritesPersistenceService.initialize(getApplication())
@@ -309,6 +307,8 @@ class ChatViewModel(
         // BLE receives are inserted by MessageHandler path; no VoiceNoteBus for Tor in this branch.
     }
     
+    fun onOnboardingFinished() = nostrGate.onOnboardingFinished()
+
     override fun onCleared() {
         super.onCleared()
         // Note: Mesh service lifecycle is now managed by MainActivity
@@ -972,6 +972,7 @@ class ChatViewModel(
             } catch (_: Exception) { }
 
             geohashViewModel.panicReset()
+            nostrGate.restart()
         } catch (e: Exception) {
             Log.e(TAG, "Failed to reset Nostr/geohash: ${e.message}")
         }

@@ -329,6 +329,7 @@ class MainActivity : OrientationAwareActivity() {
             OnboardingState.COMPLETE -> {
                 // App is fully initialized, mesh service is running
                 android.util.Log.d("MainActivity", "Onboarding completed - app ready")
+                chatViewModel.onOnboardingFinished()
             }
             OnboardingState.ERROR -> {
                 android.util.Log.e("MainActivity", "Onboarding error state reached")
