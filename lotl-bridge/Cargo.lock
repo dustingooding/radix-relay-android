@@ -1718,6 +1718,7 @@ version = "0.1.0"
 dependencies = [
  "lotl",
  "nostr",
+ "tempfile",
  "thiserror 1.0.69",
  "tokio",
  "uniffi 0.31.2",

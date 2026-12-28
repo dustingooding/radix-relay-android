@@ -143,6 +143,22 @@ class PrivateMessageInboxTest {
     }
 
     @Test
+    fun `unread message that is restored after a restart is unread but not notified again`() {
+        notifications.setAppBackgroundState(true)
+        inbox.receive(message("1"))
+        notifications.clearAllNotifications()
+        state.setUnreadPrivateMessages(emptySet())
+        state.setPrivateChats(emptyMap())
+
+        launchApp()
+        inbox.receive(message("1"))
+
+        assertEquals(setOf(PEER), state.getUnreadPrivateMessagesValue())
+        assertEquals(listOf("1"), state.getPrivateChatsValue().getValue(PEER).map { it.id })
+        assertTrue(shownNotifications().isEmpty())
+    }
+
+    @Test
     fun `returning to an open chat reads what arrived in the background`() {
         openChat(PEER)
         notifications.setAppBackgroundState(true)

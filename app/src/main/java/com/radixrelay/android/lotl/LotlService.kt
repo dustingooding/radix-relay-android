@@ -15,6 +15,7 @@ import com.radixrelay.android.nostr.NostrProtocol
 import com.radixrelay.android.nostr.NostrRelayManager
 import com.radixrelay.android.nostr.toHexString
 import com.radixrelay.android.services.AppStateStore
+import com.radixrelay.android.services.SeenMessageStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -40,6 +41,7 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
     /** Runs one task at a time, so that events are handled in the order they were launched */
     val dispatcher = Dispatchers.IO.limitedParallelism(1)
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+    private val unread = UnreadLotlMessages(SeenMessageStore.getInstance(context), ::forget)
 
     @Volatile
     private var maintenanceJob: Job? = null
@@ -62,11 +64,16 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
         scope.launch { relays.acceptedEvents.collect(messenger::onAccepted) }
     }
 
-    /** Starts receiving. Call again to replace [onGiftWrap]. */
-    fun start(onGiftWrap: (NostrEvent) -> Unit) {
+    /**
+     * Starts receiving. Call again to replace the callbacks.
+     *
+     * @param onUnread receives the messages that were not read yet, also those from before a restart
+     */
+    fun start(onUnread: (LotlReceipt.Message) -> Unit, onGiftWrap: (NostrEvent) -> Unit) {
         scope.launch {
             try {
                 messenger.start()
+                messenger.unreadMessages().forEach(onUnread)
             } catch (e: Exception) {
                 Log.e(TAG, "lotl is unavailable: ${e.message}")
                 return@launch
@@ -91,6 +98,7 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
         listOf(MESSAGES_SUBSCRIPTION, BUNDLES_SUBSCRIPTION, DIRECTORY_SUBSCRIPTION).forEach(relays::unsubscribe)
         isDiscovering = false
         val withdrawal = messenger.wipe()
+        unread.clear()
         synchronized(introducedTo) { introducedTo.clear() }
         withdrawal?.let { relays.sendOnceIfConnected(it, NostrRelayManager.defaultRelays()) }
     }
@@ -138,6 +146,14 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
 
     /** Call on [dispatcher] */
     fun receive(event: NostrEvent): LotlReceipt = messenger.receive(event)
+
+    /** See [UnreadLotlMessages.keepUntilRead] */
+    fun keepUntilRead(eventID: String, messageID: String) = unread.keepUntilRead(eventID, messageID)
+
+    /** See [LotlMessenger.forget] */
+    fun forget(eventID: String) {
+        scope.launch { messenger.forget(eventID) }
+    }
 
     /** Call on [dispatcher] */
     fun acceptIntroduction(text: String, senderAccountPubkey: String): IntroductionResult =

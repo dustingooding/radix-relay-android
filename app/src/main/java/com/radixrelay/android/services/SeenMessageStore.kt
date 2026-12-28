@@ -36,6 +36,9 @@ class SeenMessageStore internal constructor(
 
     private val gson = Gson()
 
+    /** Called with the ID of each message that the user reads */
+    @Volatile var onRead: (String) -> Unit = {}
+
     private val delivered = LinkedHashSet<String>(MAX_IDS)
     private val read = LinkedHashSet<String>(MAX_IDS)
 
@@ -58,6 +61,7 @@ class SeenMessageStore internal constructor(
             trim(read)
         }
         persist()
+        onRead(id)
     }
 
     @Synchronized fun clear() {

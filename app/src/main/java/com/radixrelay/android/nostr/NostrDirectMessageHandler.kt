@@ -16,6 +16,7 @@ import com.radixrelay.android.model.NoisePayloadType
 import com.radixrelay.android.model.PrivateMessagePacket
 import com.radixrelay.android.model.ReadReceipt
 import com.radixrelay.android.protocol.BitchatPacket
+import com.radixrelay.android.services.AppStateStore
 import com.radixrelay.android.services.SeenMessageStore
 import com.radixrelay.android.ui.ChatState
 import com.radixrelay.android.ui.MeshDelegateHandler
@@ -45,6 +46,8 @@ class NostrDirectMessageHandler(
     companion object {
         private const val TAG = "NostrDirectMessageHandler"
         private const val PACKET_PREFIX = "bitchat1:"
+        private const val FAVORITED = "[FAVORITED]"
+        private const val UNFAVORITED = "[UNFAVORITED]"
     }
 
     private val tasks = SupervisorJob(parentScope.coroutineContext[Job])
@@ -89,7 +92,7 @@ class NostrDirectMessageHandler(
         scope.launch(lotl.dispatcher) {
             try {
                 when (val receipt = lotl.receive(giftWrap)) {
-                    is LotlReceipt.Message -> onLotlMessage(giftWrap.id, receipt)
+                    is LotlReceipt.Message -> onLotlMessage(receipt)
                     is LotlReceipt.Nothing -> Unit
                     is LotlReceipt.NotLotl -> onGiftWrap(giftWrap, "", identity)
                 }
@@ -99,19 +102,56 @@ class NostrDirectMessageHandler(
         }
     }
 
-    private suspend fun onLotlMessage(eventID: String, receipt: LotlReceipt.Message) {
-        val senderPubkey = receipt.contact.conversationPubkey
-        if (dataManager.isGeohashUserBlocked(senderPubkey)) return
+    /** Shows a stored message again, unless it is still in its chat */
+    fun onUnreadLotlMessage(receipt: LotlReceipt.Message) {
+        scope.launch(lotl.dispatcher) {
+            try {
+                onLotlMessage(receipt)
+            } catch (e: Exception) {
+                Log.e(TAG, "onUnreadLotlMessage error: ${e.message}")
+            }
+        }
+    }
 
+    private suspend fun onLotlMessage(receipt: LotlReceipt.Message) {
+        val senderPubkey = receipt.contact.conversationPubkey
+        if (dataManager.isGeohashUserBlocked(senderPubkey)) {
+            lotl.forget(receipt.eventID)
+            return
+        }
+
+        val payload = receipt.text.takeIf { it.startsWith(PACKET_PREFIX) }?.let(::decodePacket)
+        val messageID = shownMessageID(receipt.eventID, payload)
+        if (messageID == null) {
+            handleLotlPayload(receipt, payload)
+            lotl.forget(receipt.eventID)
+            return
+        }
+        lotl.keepUntilRead(receipt.eventID, messageID)
+        if (!isInChat(messageID)) handleLotlPayload(receipt, payload)
+    }
+
+    /** ID of the chat message that the payload becomes, or null if there is nothing to read */
+    private fun shownMessageID(eventID: String, payload: NoisePayload?): String? = when (payload?.type) {
+        null, NoisePayloadType.FILE_TRANSFER -> eventID
+        NoisePayloadType.PRIVATE_MESSAGE ->
+            PrivateMessagePacket.decode(payload.data)?.takeUnless { isFavoriteNotification(it.content) }?.messageID
+        else -> null
+    }
+
+    private fun isInChat(messageID: String): Boolean =
+        AppStateStore.privateMessages.value.values.any { chat -> chat.any { it.id == messageID } }
+
+    private suspend fun handleLotlPayload(receipt: LotlReceipt.Message, payload: NoisePayload?) {
+        val senderPubkey = receipt.contact.conversationPubkey
         val convKey = registerConversation(senderPubkey)
         val senderNickname = favoriteWithPubkey(senderPubkey)?.peerNickname
             ?: receipt.contact.displayName
         repo.cacheNickname(senderPubkey, senderNickname)
         val sentAt = Date(receipt.sentAtMs)
 
-        val payload = receipt.text.takeIf { it.startsWith(PACKET_PREFIX) }?.let(::decodePacket)
         if (payload == null) {
-            val message = privateMessage(eventID, receipt.text, convKey, senderNickname, sentAt)
+            val message = privateMessage(receipt.eventID, receipt.text, convKey, senderNickname, sentAt)
             withContext(Dispatchers.Main) { inbox.receive(message) }
             return
         }
@@ -119,17 +159,21 @@ class NostrDirectMessageHandler(
             val content = PrivateMessagePacket.decode(payload.data)?.content ?: return
             if (updateFavorite(content, senderPubkey)) return
         }
-        processNoisePayload(eventID, payload, convKey, senderNickname, sentAt) { type, messageID ->
+        processNoisePayload(receipt.eventID, payload, convKey, senderNickname, sentAt) { type, messageID ->
             nostrTransport.sendAckToLotlContact(type, messageID, senderPubkey)
         }
     }
 
+    private fun isFavoriteNotification(content: String) =
+        content.startsWith(FAVORITED) || content.startsWith(UNFAVORITED)
+
     /** Applies a favorite notification. Returns false if the message is something else. */
     private fun updateFavorite(content: String, senderPubkey: String): Boolean {
-        val isFavorite = content.startsWith("[FAVORITED]")
-        if (!isFavorite && !content.startsWith("[UNFAVORITED]")) return false
+        if (!isFavoriteNotification(content)) return false
         favoriteWithPubkey(senderPubkey)?.let {
-            FavoritesPersistenceService.shared.updatePeerFavoritedUs(it.peerNoisePublicKey, isFavorite)
+            FavoritesPersistenceService.shared.updatePeerFavoritedUs(
+                it.peerNoisePublicKey, content.startsWith(FAVORITED)
+            )
         }
         return true
     }

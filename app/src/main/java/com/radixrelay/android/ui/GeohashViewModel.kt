@@ -87,7 +87,10 @@ class GeohashViewModel(
                 id = "chat-messages",
                 handler = { event -> dmHandler.onAccountGiftWrap(event, identity) }
             )
-            LotlService.getInstance(getApplication()).start { event -> dmHandler.onAccountGiftWrap(event, identity) }
+            LotlService.getInstance(getApplication()).start(
+                onUnread = dmHandler::onUnreadLotlMessage,
+                onGiftWrap = { event -> dmHandler.onAccountGiftWrap(event, identity) }
+            )
         }
         try {
             locationChannelManager = com.radixrelay.android.geohash.LocationChannelManager.getInstance(getApplication())
