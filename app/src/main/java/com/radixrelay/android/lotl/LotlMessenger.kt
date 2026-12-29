@@ -7,33 +7,33 @@ import kotlinx.coroutines.flow.StateFlow
 import uniffi.lotl.Lotl
 import uniffi.lotl.LotlException
 import uniffi.lotl.NostrAnnouncement
+import uniffi.lotl.NostrBundleState
+import uniffi.lotl.NostrHistoryPager
 import uniffi.lotl.NostrPublishedBundle
 import uniffi.lotl.NostrReceiveResult
 import uniffi.lotl.ReceivedMessage
 
 /** What a [LotlMessenger] needs from the app around it */
 interface LotlEnvironment {
-    /** Whether [publish] can reach a relay now */
+    /** URLs of all relays that carry lotl traffic, connected or not */
+    val relays: List<String>
+
+    /** Whether one of the [relays] can be reached now */
     fun isConnected(): Boolean
 
     /**
-     * Sends the event on every connection until a relay accepts it. Then call
-     * [LotlMessenger.onAccepted].
+     * Sends the event to the connected ones of these relays. A later connection waits until
+     * [LotlMessenger.onConnected] hands over the event again or replaces it. When a relay accepts
+     * the event, call [LotlMessenger.onAccepted].
      */
-    fun publish(event: NostrEvent)
-
-    /**
-     * Like [publish], but a new connection waits for [LotlMessenger.sendWaiting], which hands over
-     * the event again or replaces it
-     */
-    fun publishMessage(event: NostrEvent)
+    fun publish(event: NostrEvent, relays: List<String>)
 
     fun stopPublishing(eventID: String)
 
     /** Replaces the authors whose prekey bundles are delivered to [LotlMessenger.onBundle] */
     fun watchBundles(authors: List<String>)
 
-    /** The published bundle holds a used key, so [LotlMessenger.publishBundle] should run soon */
+    /** The published bundle holds a used key, so [LotlMessenger.renewBundle] should run soon */
     fun onBundleStale()
 
     /** A relay has accepted the message */
@@ -75,6 +75,7 @@ class LotlMessenger(
     private var lotl: Lotl? = null
     private var isStarted = false
     private val directory = BundleDirectory()
+    private var offeredBundleID: String? = null
 
     /** Fingerprints of everyone whose bundle we have seen */
     val discoveredFingerprints: StateFlow<List<String>> = directory.fingerprints
@@ -98,7 +99,7 @@ class LotlMessenger(
         if (isStarted) return
         isStarted = true
         lotl?.performKeyMaintenance()
-        publishBundle()
+        announceBundleIf(NostrBundleState.NEVER_ANNOUNCED, NostrBundleState.NEEDS_REPLACING)
         sendWaiting()
     }
 
@@ -127,6 +128,7 @@ class LotlMessenger(
         lotl?.close()
         lotl = null
         isStarted = false
+        offeredBundleID = null
         contacts.clear()
         database.delete()
         return withdrawal
@@ -134,11 +136,37 @@ class LotlMessenger(
 
     // MARK: - Our keys
 
-    /** Publishes the prekeys that others need to write to us */
+    /** Rotates keys that are due, and replaces our bundle if necessary */
     @Synchronized
-    fun publishBundle() {
+    fun maintainKeys() {
+        lotl?.performKeyMaintenance()
+        renewBundle()
+    }
+
+    /** Announces a new bundle if a key in the last one was rotated or used up */
+    @Synchronized
+    fun renewBundle() = announceBundleIf(NostrBundleState.NEEDS_REPLACING)
+
+    /** Never call this with [NostrBundleState.WITHDRAWN], because only the user may undo a withdrawal */
+    private fun announceBundleIf(vararg states: NostrBundleState) {
         val lotl = lotl ?: return
-        environment.publish(parse(lotl.announceNostrBundle(announcementTags(lotl), RadixProtocol.NOSTR_CONFIG)))
+        if (lotl.nostrBundleState(RadixProtocol.NOSTR_CONFIG) in states) {
+            lotl.announceNostrBundle(announcementTags(lotl), RadixProtocol.NOSTR_CONFIG)
+        }
+        offerBundle()
+    }
+
+    /** Publishes our bundle on the relays that have not accepted it yet */
+    private fun offerBundle() {
+        val offers = environment.relays.mapNotNull { relay ->
+            orNull("prepare our bundle") { lotl?.nostrAnnouncementForRelay(relay, RadixProtocol.NOSTR_CONFIG) }
+                ?.let { relay to it }
+        }
+        // It is the same event for all of them
+        val bundle = parse(offers.firstOrNull()?.second ?: return)
+        offeredBundleID?.takeIf { it != bundle.id }?.let(environment::stopPublishing)
+        offeredBundleID = bundle.id
+        environment.publish(bundle, offers.map { (relay, _) -> relay })
     }
 
     /** Failing to sign the withdrawal must not stop a wipe */
@@ -155,18 +183,6 @@ class LotlMessenger(
         listOf(RadixProtocol.VERSION_TAG, RadixProtocol.VERSION),
         listOf("bundle_timestamp", (System.currentTimeMillis() / 1000).toString())
     )
-
-    /**
-     * Rotates keys that are due.
-     *
-     * @return whether [publishBundle] must be called, because no relay has accepted our newest keys
-     */
-    @Synchronized
-    fun maintainKeys(): Boolean {
-        val lotl = lotl ?: return false
-        lotl.performKeyMaintenance()
-        return !lotl.isNostrBundleCurrent(RadixProtocol.NOSTR_CONFIG)
-    }
 
     // MARK: - Contacts
 
@@ -290,6 +306,13 @@ class LotlMessenger(
 
     // MARK: - Messages
 
+    /** Call when one of the relays connects. It gets our bundle and the messages that it has not accepted. */
+    @Synchronized
+    fun onConnected() {
+        offerBundle()
+        sendWaiting()
+    }
+
     /**
      * Sends a message now, or as soon as a relay is connected and the contact can receive it. The
      * message survives a restart until a relay accepts it.
@@ -312,8 +335,8 @@ class LotlMessenger(
     }
 
     /**
-     * Encrypts and publishes what can be sent. Call when a relay connects, and regularly while one
-     * is connected, because lotl replaces events that recipients may no longer look for.
+     * Encrypts and publishes what can be sent. Call regularly while a relay is connected, because
+     * lotl replaces events that recipients may no longer look for.
      */
     @Synchronized
     fun sendWaiting() {
@@ -325,16 +348,16 @@ class LotlMessenger(
         update.failed.forEach { fail(it.reference, it.reason) }
         update.ready.forEach { outgoing ->
             outgoing.replacesEventId?.let(environment::stopPublishing)
-            environment.publishMessage(parse(outgoing.eventJson))
+            environment.publish(parse(outgoing.eventJson), environment.relays)
         }
     }
 
     /** Call when a relay has accepted an event */
     @Synchronized
-    fun onAccepted(eventId: String) {
+    fun onAccepted(eventId: String, relay: String) {
         val message = orNull("record that a relay accepted a message") { lotl?.recordNostrMessageAccepted(eventId) }
         message?.reference?.let(environment::onSent)
-        orNull("record that a relay accepted our bundle") { lotl?.recordNostrAnnouncementAccepted(eventId) }
+        orNull("record that a relay accepted our bundle") { lotl?.recordNostrAnnouncementAccepted(relay, eventId) }
     }
 
     @Synchronized
@@ -394,15 +417,44 @@ class LotlMessenger(
 
     // MARK: - Catching up
 
-    /** When a message subscription must start, in milliseconds, or null to ask for everything */
+    /** Call for every relay and every connection, just before asking the relay for messages */
     @Synchronized
-    fun messagesSinceMs(): Long? =
-        orNull("read the last sync") { lotl?.nostrSubscriptionStart() }?.let { it.toLong() * 1000 }
+    fun startSync(relay: String): Sync {
+        val startedAt = System.currentTimeMillis() / 1000
+        return Sync(relay, startedAt, orNull("read the last sync") { lotl?.nostrSubscriptionStart(relay) })
+    }
 
-    /** Call when a relay has delivered every stored message for a subscription that was opened at the given time */
-    @Synchronized
-    fun recordSync(subscribedAtMs: Long) {
-        orNull("record a sync") { lotl?.recordNostrSync((subscribedAtMs / 1000).toULong()) }
+    /**
+     * Asks one relay for every message that it has stored since the last time.
+     *
+     * Most relays deliver only the newest messages, so it can take several requests.
+     */
+    inner class Sync internal constructor(
+        private val relay: String,
+        private val startedAt: Long,
+        start: ULong?
+    ) {
+        private val pager = NostrHistoryPager(start)
+
+        /** Where all requests must start, in seconds, or null to ask for everything */
+        val since: Long? = start?.toLong()
+
+        /**
+         * Call when the relay has delivered all events for a request, and [receive] was called for
+         * the new ones.
+         *
+         * @param events what the relay delivered for this request, also events that were known
+         * @return where the next request must end, in seconds, or null if the relay has no more
+         */
+        fun nextUntil(events: List<NostrEvent>): Long? {
+            val until = pager.nextUntil(events.map { it.toJsonString() })?.toLong()
+            if (until == null) recordSync()
+            return until
+        }
+
+        private fun recordSync() = synchronized(this@LotlMessenger) {
+            orNull("record a sync") { lotl?.recordNostrSync(relay, startedAt.toULong()) }
+        }
     }
 
     // MARK: - Helpers

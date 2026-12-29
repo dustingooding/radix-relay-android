@@ -10,9 +10,13 @@ import java.io.IOException
 import java.security.SecureRandom
 
 /** The encrypted database that holds our lotl identity, sessions, and contacts */
-class LotlDatabase(private val file: File, private val secrets: SecretStore) {
+class LotlDatabase(
+    private val file: File,
+    private val secrets: SecretStore,
+    private val openLotl: (LotlConfig) -> Lotl = ::Lotl
+) {
 
-    fun open(): Lotl = Lotl(
+    fun open(): Lotl = openLotl(
         LotlConfig(
             dbPath = file.path,
             dbKey = loadKey() ?: createKey(),

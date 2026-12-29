@@ -90,12 +90,12 @@ class DesktopChatTest {
             return LotlMessenger(database, LotlContacts(secrets), this).also { it.start() }
         }
 
+        override val relays get() = listOf("wss://relay.example")
         override fun isConnected() = true
-        override fun publish(event: NostrEvent) {
+        override fun publish(event: NostrEvent, relays: List<String>) {
             published += event
-            if (event.kind == NostrKind.GIFT_WRAP) messenger.onAccepted(event.id)
+            if (event.kind == NostrKind.GIFT_WRAP) relays.forEach { messenger.onAccepted(event.id, it) }
         }
-        override fun publishMessage(event: NostrEvent) = publish(event)
         override fun stopPublishing(eventID: String) = Unit
         override fun watchBundles(authors: List<String>) { watchedAuthors = authors }
         override fun onBundleStale() = Unit

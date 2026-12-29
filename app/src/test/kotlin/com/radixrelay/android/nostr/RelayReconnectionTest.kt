@@ -1,15 +1,11 @@
 package com.radixrelay.android.nostr
 
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
 import okhttp3.WebSocket
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -40,8 +36,7 @@ class RelayReconnectionTest {
         },
         scope = backgroundScope,
         random = FixedRandom(randomFraction),
-        clockMs = { currentTime },
-        unixTimeMs = { START_UNIX_TIME_MS + currentTime }
+        clockMs = { currentTime }
     )
 
     private class FixedRandom(private val fraction: Double) : Random() {
@@ -333,30 +328,6 @@ class RelayReconnectionTest {
     }
 
     @Test
-    fun `end of stored events tells when the subscription was opened on that connection`() = runTest {
-        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
-        val manager = connectedRelayManager()
-        val openedAt = mutableListOf<Long>()
-        val firstOpening = START_UNIX_TIME_MS + currentTime
-        manager.subscribe(NostrFilter(), "messages", handler = {}, onEndOfStoredEvents = openedAt::add)
-        runCurrent()
-
-        advanceTimeBy(5_000)
-        sockets.single().endStoredEvents("messages")
-        runCurrent()
-        sockets.single().fail(IOException())
-        waitForRetry()
-        val secondOpening = START_UNIX_TIME_MS + currentTime
-        sockets.last().open()
-        advanceTimeBy(5_000)
-        sockets.last().endStoredEvents("messages")
-        runCurrent()
-
-        assertEquals(listOf(firstOpening, secondOpening), openedAt)
-        Dispatchers.resetMain()
-    }
-
-    @Test
     fun `relay for one purpose never sees a subscription for another`() = runTest {
         val manager = relayManager()
         manager.connect()
@@ -479,6 +450,5 @@ class RelayReconnectionTest {
         )
 
         const val LONGEST_RETRY_DELAY_MS = 375_000L
-        const val START_UNIX_TIME_MS = 1_800_000_000_000L
     }
 }

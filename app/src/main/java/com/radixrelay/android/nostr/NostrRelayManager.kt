@@ -31,7 +31,6 @@ class NostrRelayManager internal constructor(
     private val random: Random = Random.Default,
     /** Any steadily growing time, because only differences matter */
     private val clockMs: () -> Long = { TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) },
-    private val unixTimeMs: () -> Long = System::currentTimeMillis,
     private val nearestRelays: (geohash: String, count: Int) -> List<String> =
         RelayDirectory::closestRelaysForGeohash
 ) {
@@ -54,6 +53,8 @@ class NostrRelayManager internal constructor(
         val shared = NostrRelayManager()
         
         private const val TAG = "NostrRelayManager"
+
+        private const val OLDER_EVENTS_SUFFIX = "-older"
         
         /**
          * Get instance for Android compatibility (context-aware calls)
@@ -77,7 +78,7 @@ class NostrRelayManager internal constructor(
 
         fun defaultRelays(): List<String> = DEFAULT_RELAYS
 
-        private fun signalFlow() = MutableSharedFlow<String>(
+        private fun <T> signalFlow() = MutableSharedFlow<T>(
             extraBufferCapacity = 256,
             onBufferOverflow = BufferOverflow.DROP_OLDEST
         )
@@ -108,15 +109,17 @@ class NostrRelayManager internal constructor(
     private val _isConnected = MutableStateFlow<Boolean>(false)
     val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
 
-    private val _connectedRelays = signalFlow()
+    private val _connectedRelays = signalFlow<String>()
 
     /** Emits the URL of every relay that connects */
     val connectedRelays: SharedFlow<String> = _connectedRelays.asSharedFlow()
 
-    private val _acceptedEvents = signalFlow()
+    data class Acceptance(val eventID: String, val relayUrl: String)
 
-    /** Emits the ID of every event of ours that a relay accepts */
-    val acceptedEvents: SharedFlow<String> = _acceptedEvents.asSharedFlow()
+    private val _acceptedEvents = signalFlow<Acceptance>()
+
+    /** Emits every event of ours that a relay accepts */
+    val acceptedEvents: SharedFlow<Acceptance> = _acceptedEvents.asSharedFlow()
     
     // Internal state
     private val relaysList = mutableListOf<Relay>()
@@ -142,11 +145,11 @@ class NostrRelayManager internal constructor(
         val targetRelayUrls: Set<String>? = null, // null means all relays
         val createdAt: Long = System.currentTimeMillis(),
         val originGeohash: String? = null, // used for logging and grouping
-        val onEndOfStoredEvents: ((openedAtMs: Long) -> Unit)? = null
-    ) {
-        /** When the subscription was last sent to each relay */
-        val openedAtMs = ConcurrentHashMap<String, Long>()
-    }
+        /** Called whenever the subscription is sent to a relay. Without it, stored events may be missing. */
+        val startSync: ((relayUrl: String) -> StoredEventsSync)? = null
+    )
+
+    private val storedEvents = StoredEventsCollector()
     
     // Event deduplication system
     private val eventDeduplicator = NostrEventDeduplicator.getInstance()
@@ -391,7 +394,7 @@ class NostrRelayManager internal constructor(
         id: String = generateSubscriptionId(),
         handler: (NostrEvent) -> Unit,
         targetRelayUrls: List<String>? = null,
-        onEndOfStoredEvents: ((openedAtMs: Long) -> Unit)? = null
+        startSync: ((relayUrl: String) -> StoredEventsSync)? = null
     ): String {
         // Store subscription info for persistent tracking
         val subscriptionInfo = SubscriptionInfo(
@@ -399,7 +402,7 @@ class NostrRelayManager internal constructor(
             filter = filter,
             handler = handler,
             targetRelayUrls = targetRelayUrls?.toSet(),
-            onEndOfStoredEvents = onEndOfStoredEvents
+            startSync = startSync
         )
         
         activeSubscriptions[id] = subscriptionInfo
@@ -417,33 +420,14 @@ class NostrRelayManager internal constructor(
      * Send a subscription to the appropriate relays
      */
     private fun sendSubscriptionToRelays(subscriptionInfo: SubscriptionInfo) {
-        val request = NostrRequest.Subscribe(subscriptionInfo.id, listOf(subscriptionInfo.filter))
-        val message = gson.toJson(request, NostrRequest::class.java)
-        
-        // DEBUG: Log the actual serialized message format
-        Log.v(TAG, "🔍 DEBUG: Serialized subscription message: $message")
-        
         scope.launch {
             val targetRelays = subscriptionInfo.targetRelayUrls?.toList() ?: connections.keys.toList()
             
             targetRelays.forEach { relayUrl ->
-                val webSocket = connections[relayUrl]
+                // A connection that is still opening gets all subscriptions once it is open
+                val webSocket = connections[relayUrl].takeIf { isConnectedToAny(listOf(relayUrl)) }
                 if (webSocket != null) {
-                    try {
-                        subscriptionInfo.openedAtMs[relayUrl] = unixTimeMs()
-                        val success = webSocket.send(message)
-                        if (success) {
-                            // Track subscription for this relay
-                            val currentSubs = subscriptions[relayUrl] ?: emptySet()
-                            subscriptions[relayUrl] = currentSubs + subscriptionInfo.id
-                            
-                            Log.v(TAG, "✅ Subscription '${subscriptionInfo.id}' sent to relay: $relayUrl")
-                        } else {
-                            Log.w(TAG, "❌ Failed to send subscription to $relayUrl: WebSocket send failed")
-                        }
-                    } catch (e: Exception) {
-                        Log.e(TAG, "❌ Failed to send subscription to $relayUrl: ${e.message}")
-                    }
+                    openSubscription(subscriptionInfo, relayUrl, webSocket)
                 } else {
                     Log.v(TAG, "⏳ Relay $relayUrl not connected, subscription will be sent on reconnection")
                 }
@@ -462,6 +446,8 @@ class NostrRelayManager internal constructor(
         // Remove from persistent tracking
         val subscriptionInfo = activeSubscriptions.remove(id)
         messageHandlers.remove(id)
+        storedEvents.forget(id)
+        storedEvents.forget(id + OLDER_EVENTS_SUFFIX)
         
         if (subscriptionInfo == null) {
             Log.w(TAG, "⚠️ Attempted to unsubscribe from unknown subscription: $id")
@@ -781,7 +767,7 @@ class NostrRelayManager internal constructor(
         }
     }
     
-    private fun handleMessage(message: String, relayUrl: String) {
+    private fun handleMessage(message: String, relayUrl: String, webSocket: WebSocket) {
         try {
             val jsonElement = JsonParser.parseString(message)
             if (!jsonElement.isJsonArray) {
@@ -793,16 +779,19 @@ class NostrRelayManager internal constructor(
             
             when (response) {
                 is NostrResponse.Event -> {
+                    storedEvents.add(webSocket, response.subscriptionId, response.event)
+                    val subscriptionId = response.subscriptionId.removeSuffix(OLDER_EVENTS_SUFFIX)
+                    if (!activeSubscriptions.containsKey(subscriptionId)) return
                     // Update relay stats
                     val relay = relaysList.find { it.url == relayUrl }
                     relay?.messagesReceived = (relay?.messagesReceived ?: 0) + 1
                     updateRelaysList()
                     
                     // CLIENT-SIDE FILTER ENFORCEMENT: Ensure this event matches the subscription's filter
-                    activeSubscriptions[response.subscriptionId]?.let { subInfo ->
+                    activeSubscriptions[subscriptionId]?.let { subInfo ->
                         val matches = try { subInfo.filter.matches(response.event) } catch (e: Exception) { true }
                         if (!matches) {
-                            Log.v(TAG, "🚫 Dropping event ${response.event.id.take(16)}... not matching filter for sub=${response.subscriptionId}")
+                            Log.v(TAG, "🚫 Dropping event ${response.event.id.take(16)}... not matching filter for sub=$subscriptionId")
                             // Do NOT call deduplicator here to allow the correct subscription to process it later
                             return
                         }
@@ -812,22 +801,22 @@ class NostrRelayManager internal constructor(
                     val wasProcessed = eventDeduplicator.processEvent(response.event) { event ->
                         // Only log non-gift-wrap events to reduce noise
                         if (event.kind != NostrKind.GIFT_WRAP) {
-                            val originGeo = activeSubscriptions[response.subscriptionId]?.originGeohash
+                            val originGeo = activeSubscriptions[subscriptionId]?.originGeohash
                             if (originGeo != null) {
-                                Log.v(TAG, "📥 Processing event (kind=${event.kind}) from relay=$relayUrl geo=$originGeo sub=${response.subscriptionId}")
+                                Log.v(TAG, "📥 Processing event (kind=${event.kind}) from relay=$relayUrl geo=$originGeo sub=$subscriptionId")
                             } else {
-                                Log.v(TAG, "📥 Processing event (kind=${event.kind}) from relay=$relayUrl sub=${response.subscriptionId}")
+                                Log.v(TAG, "📥 Processing event (kind=${event.kind}) from relay=$relayUrl sub=$subscriptionId")
                             }
                         }
                         
                         // Call handler for new events only
-                        val handler = messageHandlers[response.subscriptionId]
+                        val handler = messageHandlers[subscriptionId]
                         if (handler != null) {
                             scope.launch(Dispatchers.Main) {
                                 handler(event)
                             }
                         } else {
-                            Log.w(TAG, "⚠️ No handler for subscription ${response.subscriptionId}")
+                            Log.w(TAG, "⚠️ No handler for subscription $subscriptionId")
                         }
                     }
                     
@@ -838,19 +827,14 @@ class NostrRelayManager internal constructor(
                 
                 is NostrResponse.EndOfStoredEvents -> {
                     Log.v(TAG, "End of stored events for subscription: ${response.subscriptionId}")
-                    // Same dispatcher as event handlers, so this runs after the stored events
-                    val subscription = activeSubscriptions[response.subscriptionId]
-                    val openedAtMs = subscription?.openedAtMs?.get(relayUrl)
-                    if (openedAtMs != null) {
-                        scope.launch(Dispatchers.Main) { subscription.onEndOfStoredEvents?.invoke(openedAtMs) }
-                    }
+                    onEndOfStoredEvents(response.subscriptionId, webSocket)
                 }
                 
                 is NostrResponse.Ok -> {
                     val wasGiftWrap = pendingGiftWrapIDs.remove(response.eventId)
                     if (response.accepted) {
                         recordAcceptance(response.eventId, relayUrl)
-                        _acceptedEvents.tryEmit(response.eventId)
+                        _acceptedEvents.tryEmit(Acceptance(response.eventId, relayUrl))
                         Log.d(TAG, "✅ Event accepted id=${response.eventId.take(16)}... by relay: $relayUrl")
                     } else {
                         val level = if (wasGiftWrap) Log.WARN else Log.ERROR
@@ -883,6 +867,7 @@ class NostrRelayManager internal constructor(
         synchronized(connectionLock) { connections[relayUrl] === webSocket }
 
     private fun handleDisconnection(relayUrl: String, webSocket: WebSocket, error: Throwable, isRefusal: Boolean = false) {
+        storedEvents.forget(webSocket)
         // A replaced socket may close long after its successor has connected
         val wasCurrent = synchronized(connectionLock) { connections.remove(relayUrl, webSocket) }
         if (wasCurrent) scheduleReconnection(relayUrl, error, isRefusal)
@@ -960,27 +945,54 @@ class NostrRelayManager internal constructor(
         
         Log.d(TAG, "🔄 Restoring ${subscriptionsToRestore.size} subscriptions for relay: $relayUrl")
         
-        subscriptionsToRestore.forEach { subscriptionInfo ->
-            try {
-                val request = NostrRequest.Subscribe(subscriptionInfo.id, listOf(subscriptionInfo.filter))
-                val message = gson.toJson(request, NostrRequest::class.java)
-                
-                subscriptionInfo.openedAtMs[relayUrl] = unixTimeMs()
-                val success = webSocket.send(message)
-                if (success) {
-                    // Track subscription for this relay
-                    val currentSubs = subscriptions[relayUrl] ?: emptySet()
-                    subscriptions[relayUrl] = currentSubs + subscriptionInfo.id
-                    
-                    Log.v(TAG, "✅ Restored subscription '${subscriptionInfo.id}' to relay: $relayUrl")
-                } else {
-                    Log.w(TAG, "❌ Failed to restore subscription '${subscriptionInfo.id}' to $relayUrl: WebSocket send failed")
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "❌ Failed to restore subscription '${subscriptionInfo.id}' to $relayUrl: ${e.message}")
+        subscriptionsToRestore.forEach { openSubscription(it, relayUrl, webSocket) }
+    }
+
+    private fun openSubscription(subscription: SubscriptionInfo, relayUrl: String, webSocket: WebSocket) {
+        val sync = subscription.startSync?.invoke(relayUrl)
+        val isOpen = if (sync == null) {
+            request(subscription.id, subscription.filter, webSocket)
+        } else {
+            storedEvents.begin(webSocket, subscription.id, sync)
+            request(subscription.id, subscription.filter.copy(since = sync.since?.toInt()), webSocket)
+        }
+        if (isOpen) {
+            subscriptions[relayUrl] = subscriptions[relayUrl].orEmpty() + subscription.id
+            Log.v(TAG, "✅ Subscription '${subscription.id}' sent to relay: $relayUrl")
+        } else {
+            Log.w(TAG, "❌ Failed to send subscription '${subscription.id}' to $relayUrl")
+        }
+    }
+
+    /** Asks for older events next to the subscription, which stays open for new ones */
+    private fun requestOlderEvents(
+        subscription: SubscriptionInfo,
+        sync: StoredEventsSync,
+        until: Long,
+        webSocket: WebSocket
+    ) {
+        if (activeSubscriptions[subscription.id] !== subscription) return
+        val requestID = subscription.id + OLDER_EVENTS_SUFFIX
+        storedEvents.begin(webSocket, requestID, sync)
+        request(requestID, subscription.filter.copy(since = sync.since?.toInt(), until = until.toInt()), webSocket)
+    }
+
+    private fun onEndOfStoredEvents(requestID: String, webSocket: WebSocket) {
+        if (requestID.endsWith(OLDER_EVENTS_SUFFIX)) {
+            webSocket.send(gson.toJson(NostrRequest.Close(requestID), NostrRequest::class.java))
+        }
+        val page = storedEvents.finish(webSocket, requestID) ?: return
+        val subscription = activeSubscriptions[requestID.removeSuffix(OLDER_EVENTS_SUFFIX)] ?: return
+        // Same dispatcher as event handlers, so this runs after the stored events
+        scope.launch(Dispatchers.Main) {
+            page.sync.onStoredEvents(page.events) { until ->
+                requestOlderEvents(subscription, page.sync, until, webSocket)
             }
         }
     }
+
+    private fun request(id: String, filter: NostrFilter, webSocket: WebSocket): Boolean =
+        webSocket.send(gson.toJson(NostrRequest.Subscribe(id, listOf(filter)), NostrRequest::class.java))
     
     /**
      * WebSocket listener for relay connections
@@ -1001,7 +1013,7 @@ class NostrRelayManager internal constructor(
         }
         
         override fun onMessage(webSocket: WebSocket, text: String) {
-            handleMessage(text, relayUrl)
+            handleMessage(text, relayUrl, webSocket)
         }
         
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {

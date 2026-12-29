@@ -33,12 +33,12 @@ data class NostrFilter(
         
         /**
          * Create filter for lotl messages. It has no limit, because event timestamps are random and
-         * a limit would drop arbitrary messages.
+         * a limit would drop arbitrary messages. Each relay needs its own start, see
+         * [StoredEventsSync].
          */
-        fun lotlMessagesFor(pubkey: String, sinceMs: Long?): NostrFilter {
+        fun lotlMessagesFor(pubkey: String): NostrFilter {
             return NostrFilter(
                 kinds = listOf(NostrKind.GIFT_WRAP),
-                since = sinceMs?.let { (it / 1000).toInt() },
                 tagFilters = mapOf("p" to listOf(pubkey))
             )
         }
