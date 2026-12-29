@@ -54,7 +54,7 @@ class ClosedAppNotifierTest {
     )
 
     private fun packet(text: String, id: String = "message") =
-        NostrEmbeddedBitChat.encodePMForNostrNoRecipient(text, id, "0123456789abcdef")!!
+        NostrEmbeddedBitChat.encodePMForNostrNoRecipient(text, id)!!
 
     @Test
     fun `lotl message causes one notification, even if it comes again`() {
@@ -90,7 +90,7 @@ class ClosedAppNotifierTest {
         notifier.onNip17Message("1", ALICE, "lotl1:{}", 5)
         notifier.onNip17Message("2", ALICE, packet("[FAVORITED]:npub1"), 5)
         val receipt = NostrEmbeddedBitChat.encodeAckForNostrNoRecipient(
-            NoisePayloadType.READ_RECEIPT, "message", "0123456789abcdef"
+            NoisePayloadType.READ_RECEIPT, "message"
         )!!
         notifier.onLotlMessage(lotlMessage(receipt))
 
