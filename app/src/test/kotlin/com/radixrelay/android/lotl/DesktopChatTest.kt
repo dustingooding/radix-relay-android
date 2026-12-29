@@ -67,9 +67,11 @@ class DesktopChatTest {
             Base64.getDecoder().decode(announcement.content), null, RadixProtocol.NOSTR_CONFIG
         )
 
-        fun write(fingerprint: String, text: String): NostrEvent = NostrEvent.fromJsonString(
-            lotl.wrapForNostr(fingerprint, text.toByteArray(), RadixProtocol.NOSTR_CONFIG)
-        )!!
+        fun write(fingerprint: String, text: String): NostrEvent {
+            val queueID = lotl.queueNostrMessage(lotl.getPeerNostrPubkey(fingerprint)!!, text.toByteArray(), null)
+            val ready = lotl.prepareQueuedNostrMessages(emptyList(), RadixProtocol.NOSTR_CONFIG).ready
+            return NostrEvent.fromJsonString(ready.single { it.queueId == queueID }.eventJson)!!
+        }
 
         fun read(event: NostrEvent) =
             (lotl.receiveFromNostr(event.toJsonString(), RadixProtocol.NOSTR_CONFIG) as NostrReceiveResult.Message)
@@ -85,7 +87,7 @@ class DesktopChatTest {
 
         fun launch(): LotlMessenger {
             val database = LotlDatabase(folder.root.resolve("phone.db"), secrets)
-            return LotlMessenger(database, LotlContacts(secrets), secrets, this).also { it.start() }
+            return LotlMessenger(database, LotlContacts(secrets), this).also { it.start() }
         }
 
         override fun isConnected() = true
@@ -93,6 +95,8 @@ class DesktopChatTest {
             published += event
             if (event.kind == NostrKind.GIFT_WRAP) messenger.onAccepted(event.id)
         }
+        override fun publishMessage(event: NostrEvent) = publish(event)
+        override fun stopPublishing(eventID: String) = Unit
         override fun watchBundles(authors: List<String>) { watchedAuthors = authors }
         override fun onBundleStale() = Unit
         override fun onSent(messageID: String) { sent += messageID }

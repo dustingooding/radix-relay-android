@@ -183,6 +183,70 @@ pub enum NostrReceiveResult {
     NotLotl,
 }
 
+/// Message that waits until a relay accepts it
+#[cfg(feature = "nostr")]
+pub struct NostrQueuedMessage {
+    pub queue_id: i64,
+    pub recipient: String,
+    /// ID that the app gave to the message
+    pub reference: Option<String>,
+    pub event_id: Option<String>,
+}
+
+#[cfg(feature = "nostr")]
+impl From<lotl::NostrQueuedMessage> for NostrQueuedMessage {
+    fn from(message: lotl::NostrQueuedMessage) -> Self {
+        Self {
+            queue_id: message.queue_id,
+            recipient: message.recipient,
+            reference: message.reference,
+            event_id: message.event_id,
+        }
+    }
+}
+
+#[cfg(feature = "nostr")]
+pub struct NostrOutgoingEvent {
+    pub queue_id: i64,
+    pub event_id: String,
+    pub event_json: String,
+    /// Older event with the same message, which must not be published anymore
+    pub replaces_event_id: Option<String>,
+}
+
+/// Message that was removed from the queue because it cannot be encrypted
+#[cfg(feature = "nostr")]
+pub struct NostrFailedMessage {
+    pub queue_id: i64,
+    pub reference: Option<String>,
+    pub reason: String,
+}
+
+#[cfg(feature = "nostr")]
+pub struct NostrQueueUpdate {
+    /// Events to publish, oldest message first, including those returned before
+    pub ready: Vec<NostrOutgoingEvent>,
+    pub failed: Vec<NostrFailedMessage>,
+}
+
+#[cfg(feature = "nostr")]
+impl From<lotl::NostrQueueUpdate> for NostrQueueUpdate {
+    fn from(update: lotl::NostrQueueUpdate) -> Self {
+        let ready = update.ready.into_iter().map(|event| NostrOutgoingEvent {
+            queue_id: event.queue_id,
+            event_id: event.event_id,
+            event_json: event.event_json,
+            replaces_event_id: event.replaces_event_id,
+        });
+        let failed = update.failed.into_iter().map(|message| NostrFailedMessage {
+            queue_id: message.queue_id,
+            reference: message.reference,
+            reason: message.reason,
+        });
+        Self { ready: ready.collect(), failed: failed.collect() }
+    }
+}
+
 pub struct Lotl {
     inner: Arc<Mutex<lotl::Lotl>>,
     runtime: Arc<Runtime>,
@@ -387,18 +451,51 @@ impl Lotl {
         Ok(self.runtime.block_on(lotl.process_nostr_bundle(&bundle, alias, &config.into()))?)
     }
 
-    /// Returns a gift-wrap event as JSON, ready to publish
+    /// Stores a message until a relay accepts it, and returns its queue ID
     #[cfg(feature = "nostr")]
-    pub fn wrap_for_nostr(
+    pub fn queue_nostr_message(
         &self,
-        fingerprint: String,
+        recipient: String,
         plaintext: Vec<u8>,
+        reference: Option<String>,
+    ) -> Result<i64, LotlError> {
+        let lotl = self.inner.lock().unwrap();
+        Ok(lotl.queue_nostr_message(&recipient, &plaintext, reference.as_deref())?)
+    }
+
+    /// Encrypts queued messages where possible, except for recipients in `on_hold`
+    #[cfg(feature = "nostr")]
+    pub fn prepare_queued_nostr_messages(
+        &self,
+        on_hold: Vec<String>,
         config: NostrConfig,
-    ) -> Result<String, LotlError> {
+    ) -> Result<NostrQueueUpdate, LotlError> {
         let mut lotl = self.inner.lock().unwrap();
-        Ok(self
+        let update = self
             .runtime
-            .block_on(lotl.wrap_for_nostr(&fingerprint, &plaintext, &config.into()))?)
+            .block_on(lotl.prepare_queued_nostr_messages(&on_hold, &config.into()))?;
+        Ok(update.into())
+    }
+
+    /// Removes the message in an event from the queue and returns it, or `None` if there is none
+    #[cfg(feature = "nostr")]
+    pub fn record_nostr_message_accepted(
+        &self,
+        event_id: String,
+    ) -> Result<Option<NostrQueuedMessage>, LotlError> {
+        let message = self.inner.lock().unwrap().record_nostr_message_accepted(&event_id)?;
+        Ok(message.map(NostrQueuedMessage::from))
+    }
+
+    /// Moves messages that are not encrypted yet to another key of the same contact
+    #[cfg(feature = "nostr")]
+    pub fn redirect_queued_nostr_messages(
+        &self,
+        from_key: String,
+        to_key: String,
+    ) -> Result<(), LotlError> {
+        self.inner.lock().unwrap().redirect_queued_nostr_messages(&from_key, &to_key)?;
+        Ok(())
     }
 
     /// Decrypts an event and stores its message, both or neither

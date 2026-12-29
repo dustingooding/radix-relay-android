@@ -71,6 +71,31 @@ interface NostrReceiveResult {
   NotLotl();
 };
 
+dictionary NostrQueuedMessage {
+  i64 queue_id;
+  string recipient;
+  string? reference;
+  string? event_id;
+};
+
+dictionary NostrOutgoingEvent {
+  i64 queue_id;
+  string event_id;
+  string event_json;
+  string? replaces_event_id;
+};
+
+dictionary NostrFailedMessage {
+  i64 queue_id;
+  string? reference;
+  string reason;
+};
+
+dictionary NostrQueueUpdate {
+  sequence<NostrOutgoingEvent> ready;
+  sequence<NostrFailedMessage> failed;
+};
+
 interface Lotl {
   [Throws=LotlError]
   constructor(LotlConfig config);
@@ -141,7 +166,16 @@ interface Lotl {
   string process_nostr_bundle(bytes bundle, string? alias, NostrConfig config);
 
   [Throws=LotlError]
-  string wrap_for_nostr(string fingerprint, bytes plaintext, NostrConfig config);
+  i64 queue_nostr_message(string recipient, bytes plaintext, string? reference);
+
+  [Throws=LotlError]
+  NostrQueueUpdate prepare_queued_nostr_messages(sequence<string> on_hold, NostrConfig config);
+
+  [Throws=LotlError]
+  NostrQueuedMessage? record_nostr_message_accepted(string event_id);
+
+  [Throws=LotlError]
+  void redirect_queued_nostr_messages(string from_key, string to_key);
 
   [Throws=LotlError]
   NostrReceiveResult receive_from_nostr(string event_json, NostrConfig config);

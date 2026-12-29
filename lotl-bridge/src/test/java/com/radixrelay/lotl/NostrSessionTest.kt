@@ -14,6 +14,7 @@ import uniffi.lotl.LotlException
 import uniffi.lotl.NostrAnnouncement
 import uniffi.lotl.NostrConfig
 import uniffi.lotl.NostrPublishedBundle
+import uniffi.lotl.NostrQueueUpdate
 import uniffi.lotl.NostrReceiveResult
 import uniffi.lotl.NostrVersionRequirement
 import uniffi.lotl.ReceivedMessage
@@ -48,8 +49,13 @@ class NostrSessionTest {
     private fun Lotl.readBundle(announcement: String): NostrPublishedBundle =
         (read(announcement) as NostrAnnouncement.Published).bundle
 
-    private fun Lotl.wrap(fingerprint: String, text: String): String =
-        wrapForNostr(fingerprint, text.toByteArray(), nostr)
+    private fun Lotl.wrap(fingerprint: String, text: String): String {
+        val queueId = queueNostrMessage(getPeerNostrPubkey(fingerprint)!!, text.toByteArray(), null)
+        return prepare().ready.single { it.queueId == queueId }.eventJson
+    }
+
+    private fun Lotl.prepare(onHold: List<String> = emptyList()): NostrQueueUpdate =
+        prepareQueuedNostrMessages(onHold, nostr)
 
     private fun Lotl.receive(event: String): ReceivedMessage =
         (receiveFromNostr(event, nostr) as NostrReceiveResult.Message).message
@@ -183,6 +189,39 @@ class NostrSessionTest {
         alice.recordNostrSync(1_700_000_000u)
 
         assertEquals(1_700_000_000uL - 2uL * 24u * 60u * 60u, alice.nostrSubscriptionStart())
+    }
+
+    @Test
+    fun `queued message is returned until a relay accepts it`() {
+        val alice = openPeer("alice")
+        val bob = openPeer("bob")
+        val bobKey = bob.nostrPublicKey(nostr)
+        alice.queueNostrMessage(bobKey, "hello".toByteArray(), "message-1")
+        assertTrue(alice.prepare().ready.isEmpty())
+
+        alice.meet(bob)
+        val event = alice.prepare().ready.single()
+        assertEquals(event, alice.prepare().ready.single())
+
+        assertEquals("message-1", alice.recordNostrMessageAccepted(event.eventId)?.reference)
+        assertEquals(null, alice.recordNostrMessageAccepted(event.eventId))
+        assertTrue(alice.prepare().ready.isEmpty())
+    }
+
+    @Test
+    fun `message on hold can be redirected to another key`() {
+        val alice = openPeer("alice")
+        val bob = openPeer("bob")
+        val newBob = openPeer("new-bob")
+        alice.meet(bob)
+        alice.meet(newBob)
+        val oldKey = bob.nostrPublicKey(nostr)
+        alice.queueNostrMessage(oldKey, "hello".toByteArray(), null)
+        assertTrue(alice.prepare(onHold = listOf(oldKey)).ready.isEmpty())
+
+        alice.redirectQueuedNostrMessages(oldKey, newBob.nostrPublicKey(nostr))
+
+        assertArrayEquals("hello".toByteArray(), newBob.receive(alice.prepare().ready.single().eventJson).plaintext)
     }
 
     @Test

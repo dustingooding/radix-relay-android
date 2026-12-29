@@ -41,7 +41,7 @@ class LotlMessengerTest {
 
         fun launch(): LotlMessenger {
             val file = folder.root.resolve("$name.db")
-            messenger = LotlMessenger(LotlDatabase(file, secrets), LotlContacts(secrets), secrets, this)
+            messenger = LotlMessenger(LotlDatabase(file, secrets), LotlContacts(secrets), this)
             return messenger
         }
 
@@ -50,6 +50,8 @@ class LotlMessengerTest {
             published += event
             if (relayAnswers) messenger.onAccepted(event.id)
         }
+        override fun publishMessage(event: NostrEvent) = publish(event)
+        override fun stopPublishing(eventID: String) = Unit
         override fun watchBundles(authors: List<String>) { watchedAuthors = authors }
         override fun onBundleStale() { staleBundles++ }
         override fun onSent(messageID: String) { sent += messageID }
@@ -212,7 +214,7 @@ class LotlMessengerTest {
 
         alice.launch().start()
         alice.isOnline = true
-        alice.messenger.onConnected()
+        alice.messenger.sendWaiting()
         assertEquals("packet:hello", bob.receiveFrom(alice).single().text)
         assertEquals(listOf("hello"), alice.sent)
     }
@@ -239,16 +241,32 @@ class LotlMessengerTest {
     }
 
     @Test
-    fun `reconnecting does not publish an unanswered message twice`() {
+    fun `unanswered message is handed over again as the same event`() {
         val alice = device("alice", 'a')
         val bob = device("bob", 'b')
         befriend(alice, bob)
         alice.relayAnswers = false
         alice.send(bob, "hello")
+        val event = alice.takeMessages().single()
 
-        alice.messenger.onConnected()
+        alice.messenger.sendWaiting()
 
-        assertEquals(1, alice.messages().size)
+        assertEquals(listOf(event), alice.messages())
+    }
+
+    @Test
+    fun `message written before the start is sent after it`() {
+        val alice = device("alice", 'a')
+        val bob = device("bob", 'b')
+        befriend(alice, bob)
+        alice.isOnline = false
+        alice.launch()
+
+        alice.send(bob, "hello")
+        alice.isOnline = true
+        alice.messenger.start()
+
+        assertEquals("packet:hello", bob.receiveFrom(alice).single().text)
     }
 
     @Test
@@ -562,7 +580,6 @@ class LotlMessengerTest {
         alice.messenger.recordSync(1_700_000_000_000)
         assertEquals(IntroductionResult.LINKED, alice.meet(device("carol", 'c')))
         alice.messenger.send("c".repeat(64), "packet:waiting", null, null)
-        assertTrue("lotl_outgoing_queue" in alice.secrets.values)
         val oldPublicKey = alice.messenger.publicKey
 
         alice.messenger.wipe()

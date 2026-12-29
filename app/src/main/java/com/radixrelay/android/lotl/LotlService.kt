@@ -39,7 +39,6 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
     private val messenger = LotlMessenger(
         LotlDatabase(File(context.noBackupFilesDir, "lotl.db"), secrets),
         LotlContacts(secrets),
-        secrets,
         this
     )
 
@@ -50,6 +49,8 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
 
     @Volatile
     private var maintenanceJob: Job? = null
+    @Volatile
+    private var resendJob: Job? = null
     @Volatile
     private var republishJob: Job? = null
     @Volatile
@@ -74,7 +75,7 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
     }
 
     init {
-        scope.launch { relays.connectedRelays.collect { messenger.onConnected() } }
+        scope.launch { relays.connectedRelays.collect { messenger.sendWaiting() } }
         scope.launch { relays.acceptedEvents.collect(messenger::onAccepted) }
     }
 
@@ -101,6 +102,7 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
             FavoritesPersistenceService.shared.addListener(favoritesListener)
             introduceToFavorites()
             startKeyMaintenance()
+            startResending()
         }
     }
 
@@ -211,6 +213,8 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
     fun wipe() {
         maintenanceJob?.cancel()
         maintenanceJob = null
+        resendJob?.cancel()
+        resendJob = null
         republishJob?.cancel()
         listOf(MESSAGES_SUBSCRIPTION, BUNDLES_SUBSCRIPTION, DIRECTORY_SUBSCRIPTION).forEach(relays::unsubscribe)
         isDiscovering = false
@@ -285,6 +289,11 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
     override fun publish(event: NostrEvent) =
         relays.sendEvent(event, NostrRelayManager.defaultRelays())
 
+    override fun publishMessage(event: NostrEvent) =
+        relays.sendPreparedEvent(event, NostrRelayManager.defaultRelays())
+
+    override fun stopPublishing(eventID: String) = relays.cancelEvent(eventID)
+
     override fun watchBundles(authors: List<String>) {
         if (authors.isEmpty()) {
             relays.unsubscribe(BUNDLES_SUBSCRIPTION)
@@ -343,6 +352,16 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
         }
     }
 
+    private fun startResending() {
+        if (resendJob?.isActive == true) return
+        resendJob = scope.launch {
+            while (isActive) {
+                delay(RESEND_INTERVAL_MS)
+                messenger.sendWaiting()
+            }
+        }
+    }
+
     /**
      * Tells mutual favorites which lotl key is ours, once per launch until they use it.
      *
@@ -380,6 +399,9 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
 
         /** Keys need care once a day, but this timer stops while the device sleeps */
         private const val MAINTENANCE_INTERVAL_MS = 60 * 60 * 1000L
+
+        /** Keeps events close to the one hour after which lotl replaces them */
+        private const val RESEND_INTERVAL_MS = 10 * 60 * 1000L
 
         @Volatile
         private var instance: LotlService? = null
