@@ -1,7 +1,6 @@
 package com.radixrelay.android.lotl
 
 import android.util.Log
-import com.radixrelay.android.identity.SecretStore
 import com.radixrelay.android.nostr.NostrEvent
 import com.radixrelay.android.nostr.NostrKind
 import kotlinx.coroutines.flow.StateFlow
@@ -22,6 +21,14 @@ interface LotlEnvironment {
      * [LotlMessenger.onAccepted].
      */
     fun publish(event: NostrEvent)
+
+    /**
+     * Like [publish], but a new connection waits for [LotlMessenger.sendWaiting], which hands over
+     * the event again or replaces it
+     */
+    fun publishMessage(event: NostrEvent)
+
+    fun stopPublishing(eventID: String)
 
     /** Replaces the authors whose prekey bundles are delivered to [LotlMessenger.onBundle] */
     fun watchBundles(authors: List<String>)
@@ -63,17 +70,11 @@ sealed class LotlReceipt {
 class LotlMessenger(
     private val database: LotlDatabase,
     private val contacts: LotlContacts,
-    private val secrets: SecretStore,
     private val environment: LotlEnvironment
 ) {
     private var lotl: Lotl? = null
-    private var isUnavailable = false
     private var isStarted = false
-    private val queue = OutgoingQueue(secrets)
     private val directory = BundleDirectory()
-
-    /** Events that the environment sends again by itself until a relay accepts them */
-    private val publishedSinceStart = mutableSetOf<String>()
 
     /** Fingerprints of everyone whose bundle we have seen */
     val discoveredFingerprints: StateFlow<List<String>> = directory.fingerprints
@@ -105,17 +106,10 @@ class LotlMessenger(
     @Synchronized
     fun open() {
         if (lotl != null) return
-        try {
-            val opened = database.open()
-            publicKey = opened.nostrPublicKey(RadixProtocol.NOSTR_CONFIG)
-            fingerprint = opened.getFingerprint()
-            lotl = opened
-            isUnavailable = false
-        } catch (e: Exception) {
-            isUnavailable = true
-            queue.update { fail(it, "encryption is unavailable"); null }
-            throw e
-        }
+        val opened = database.open()
+        publicKey = opened.nostrPublicKey(RadixProtocol.NOSTR_CONFIG)
+        fingerprint = opened.getFingerprint()
+        lotl = opened
     }
 
     /**
@@ -127,8 +121,6 @@ class LotlMessenger(
     @Synchronized
     fun wipe(): NostrEvent? {
         val withdrawal = lotl?.let(::signWithdrawal)
-        queue.clear()
-        publishedSinceStart.clear()
         directory.clear()
         publicKey = null
         fingerprint = null
@@ -217,11 +209,13 @@ class LotlMessenger(
     /** Call after the user agreed to trust the contact's new key */
     @Synchronized
     fun acceptOfferedKey(contact: LotlContact): Boolean {
-        val accepted = contacts.acceptOfferedKey(contact) ?: return false
-        queue.update {
-            val isHeld = it.lotlPubkey == contact.lotlPubkey && it.event == null
-            if (isHeld) it.copy(lotlPubkey = accepted.lotlPubkey) else it
-        }
+        val newKey = contacts.find(contact.lotlPubkey)?.offeredKey?.lotlPubkey
+        if (newKey == null || newKey != contact.offeredKey?.lotlPubkey) return false
+        // First, because nothing holds messages to the old key once the new one is accepted
+        orNull("move waiting messages to a new key") {
+            lotl?.redirectQueuedNostrMessages(contact.lotlPubkey, newKey)
+        } ?: return false
+        contacts.acceptOfferedKey(contact) ?: return false
         openMissingSessions()
         return true
     }
@@ -307,28 +301,39 @@ class LotlMessenger(
     fun send(pubkey: String, packet: String, text: String?, messageID: String?) {
         val contact = contacts.find(pubkey) ?: return
         val payload = (if (contact.understandsPackets) packet else text) ?: return
-        val message = QueuedMessage(contact.lotlPubkey, payload, messageID)
-        if (isUnavailable) {
-            fail(message, "encryption is unavailable")
+        try {
+            open()
+            checkNotNull(lotl).queueNostrMessage(contact.lotlPubkey, payload.toByteArray(Charsets.UTF_8), messageID)
+        } catch (e: Exception) {
+            fail(messageID, e.message ?: "encryption is unavailable")
             return
         }
-        queue.add(message)
         sendWaiting()
     }
 
-    /** Call when a relay is connected */
+    /**
+     * Encrypts and publishes what can be sent. Call when a relay connects, and regularly while one
+     * is connected, because lotl replaces events that recipients may no longer look for.
+     */
     @Synchronized
-    fun onConnected() = sendWaiting()
+    fun sendWaiting() {
+        if (!environment.isConnected()) return
+        val onHold = contacts.withOfferedKey().map { it.lotlPubkey }
+        val update = orNull("prepare waiting messages") {
+            lotl?.prepareQueuedNostrMessages(onHold, RadixProtocol.NOSTR_CONFIG)
+        } ?: return
+        update.failed.forEach { fail(it.reference, it.reason) }
+        update.ready.forEach { outgoing ->
+            outgoing.replacesEventId?.let(environment::stopPublishing)
+            environment.publishMessage(parse(outgoing.eventJson))
+        }
+    }
 
     /** Call when a relay has accepted an event */
     @Synchronized
     fun onAccepted(eventId: String) {
-        queue.update { message ->
-            if (message.event?.id != eventId) return@update message
-            message.messageID?.let(environment::onSent)
-            null
-        }
-        publishedSinceStart.remove(eventId)
+        val message = orNull("record that a relay accepted a message") { lotl?.recordNostrMessageAccepted(eventId) }
+        message?.reference?.let(environment::onSent)
         orNull("record that a relay accepted our bundle") { lotl?.recordNostrAnnouncementAccepted(eventId) }
     }
 
@@ -395,40 +400,9 @@ class LotlMessenger(
         null
     }
 
-    /**
-     * Encrypts and publishes what can be sent. Messages stay readable in the queue while offline,
-     * because the date inside an encrypted event decides whether recipients still look for it.
-     */
-    private fun sendWaiting() {
-        if (!environment.isConnected()) return
-        queue.update(::encryptIfPossible)
-        queue.encryptedEvents()
-            .filter { publishedSinceStart.add(it.id) }
-            .forEach(environment::publish)
-    }
-
-    /** Returns null if encryption failed. Never falls back to another protocol. */
-    private fun encryptIfPossible(message: QueuedMessage): QueuedMessage? {
-        val lotl = lotl ?: return message
-        val contact = contacts.find(message.lotlPubkey) ?: return message
-        val fingerprint = contact.fingerprint
-        if (message.event != null || !contact.canReceive || fingerprint == null) return message
-        return try {
-            val event = lotl.wrapForNostr(
-                fingerprint,
-                message.payload.toByteArray(Charsets.UTF_8),
-                RadixProtocol.NOSTR_CONFIG
-            )
-            message.copy(event = parse(event))
-        } catch (e: Exception) {
-            fail(message, e.message ?: "encryption failed")
-            null
-        }
-    }
-
-    private fun fail(message: QueuedMessage, reason: String) {
+    private fun fail(messageID: String?, reason: String) {
         Log.e(TAG, "Could not send lotl message: $reason")
-        message.messageID?.let { environment.onSendFailed(it, reason) }
+        messageID?.let { environment.onSendFailed(it, reason) }
     }
 
     private fun sign(lotl: Lotl, tags: List<List<String>>, content: String): NostrEvent {

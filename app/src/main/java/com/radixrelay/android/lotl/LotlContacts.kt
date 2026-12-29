@@ -33,8 +33,6 @@ data class LotlContact(
 
     /** Only this app sends introductions, and only this app reads `bitchat1:` packets */
     val understandsPackets: Boolean get() = accountPubkey != null
-
-    val canReceive: Boolean get() = hasSession && offeredKey == null
 }
 
 enum class IntroductionResult { LINKED, KEY_CHANGED, NOTHING_NEW, REJECTED }
@@ -58,6 +56,9 @@ class LotlContacts(private val secrets: SecretStore) {
         contacts.value.firstOrNull { it.fingerprint == fingerprint }
 
     fun withoutSession(): List<LotlContact> = contacts.value.filter { !it.hasSession }
+
+    /** Contacts whose new key the user has not accepted yet, so nothing may be sent to them */
+    fun withOfferedKey(): List<LotlContact> = contacts.value.filter { it.offeredKey != null }
 
     @Synchronized
     fun add(lotlPubkey: String, fingerprint: String): LotlContact =

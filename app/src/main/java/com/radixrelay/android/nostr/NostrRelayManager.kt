@@ -145,12 +145,17 @@ class NostrRelayManager internal constructor(
     private val eventDeduplicator = NostrEventDeduplicator.getInstance()
     
     // Message queue for reliability
-    private class PendingEvent(val event: NostrEvent, relayUrls: List<String>) {
+    private class PendingEvent(
+        val event: NostrEvent,
+        relayUrls: List<String>,
+        /** Whether a new connection must not carry the event until the caller hands it over again */
+        var waitsForCaller: Boolean = false
+    ) {
         /** Relays that have not accepted the event, with the connection that it was last sent on */
         val unansweredRelays: MutableMap<String, WebSocket?> = relayUrls.associateWith { null }.toMutableMap()
     }
 
-    /** Events are sent once on every connection until the relay accepts them */
+    /** Events are sent at most once on every connection until the relay accepts them */
     private val messageQueue = mutableListOf<PendingEvent>()
     private val messageQueueLock = Any()
     
@@ -356,6 +361,27 @@ class NostrRelayManager internal constructor(
         }
     }
     
+    /**
+     * Sends an event on the open connections that have not carried it yet. Later connections carry
+     * it only when this is called again, so that the caller can replace an event that got too old.
+     * Once a relay has accepted the event, the others get it like any event from [sendEvent].
+     */
+    fun sendPreparedEvent(event: NostrEvent, relayUrls: List<String>) {
+        synchronized(messageQueueLock) {
+            if (messageQueue.none { it.event.id == event.id }) {
+                messageQueue.add(PendingEvent(event, relayUrls, waitsForCaller = true))
+            }
+        }
+        scope.launch {
+            relayUrls.forEach { relayUrl -> sendPending(relayUrl) { it.event.id == event.id } }
+        }
+    }
+
+    /** Stops sending an event to relays that have not accepted it */
+    fun cancelEvent(eventId: String) {
+        synchronized(messageQueueLock) { messageQueue.removeAll { it.event.id == eventId } }
+    }
+
     /**
      * Subscribe to events matching a filter
      * The subscription will be automatically re-established on reconnection
@@ -719,10 +745,13 @@ class NostrRelayManager internal constructor(
         }
     }
     
+    private fun sendPendingEvents(relayUrl: String) = sendPending(relayUrl) { !it.waitsForCaller }
+
     /** A connection that is still opening keeps the events until it is open, or loses them if it fails */
-    private fun sendPendingEvents(relayUrl: String) = synchronized(messageQueueLock) {
+    private fun sendPending(relayUrl: String, isDue: (PendingEvent) -> Boolean) = synchronized(messageQueueLock) {
         val webSocket = connections[relayUrl] ?: return
         messageQueue
+            .filter(isDue)
             .filter { relayUrl in it.unansweredRelays && it.unansweredRelays[relayUrl] !== webSocket }
             .filter { sendToRelay(it.event, webSocket, relayUrl) }
             .forEach { it.unansweredRelays[relayUrl] = webSocket }
@@ -820,7 +849,7 @@ class NostrRelayManager internal constructor(
                 is NostrResponse.Ok -> {
                     val wasGiftWrap = pendingGiftWrapIDs.remove(response.eventId)
                     if (response.accepted) {
-                        stopSending(response.eventId, relayUrl)
+                        recordAcceptance(response.eventId, relayUrl)
                         _acceptedEvents.tryEmit(response.eventId)
                         Log.d(TAG, "✅ Event accepted id=${response.eventId.take(16)}... by relay: $relayUrl")
                     } else {
@@ -842,8 +871,11 @@ class NostrRelayManager internal constructor(
         }
     }
     
-    private fun stopSending(eventId: String, relayUrl: String) = synchronized(messageQueueLock) {
-        messageQueue.filter { it.event.id == eventId }.forEach { it.unansweredRelays.remove(relayUrl) }
+    private fun recordAcceptance(eventId: String, relayUrl: String) = synchronized(messageQueueLock) {
+        messageQueue.filter { it.event.id == eventId }.forEach {
+            it.unansweredRelays.remove(relayUrl)
+            it.waitsForCaller = false
+        }
         messageQueue.removeAll { it.unansweredRelays.isEmpty() }
     }
 

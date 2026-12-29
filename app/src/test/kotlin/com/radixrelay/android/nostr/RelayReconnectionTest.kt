@@ -55,11 +55,17 @@ class RelayReconnectionTest {
     /** All attempts to reach the first default relay */
     private val sockets = mutableListOf<FakeSocket>()
 
+    /** All attempts to reach the second default relay */
+    private val otherSockets = mutableListOf<FakeSocket>()
+
     private fun TestScope.relayManager(randomFraction: Double = 0.0) = NostrRelayManager(
         webSocketFactory = {
             WebSocket.Factory { request, listener ->
                 FakeSocket(request, listener).also {
-                    if (request.url.host == "relay.damus.io") sockets += it
+                    when (request.url.host) {
+                        "relay.damus.io" -> sockets += it
+                        "relay.primal.net" -> otherSockets += it
+                    }
                 }
             }
         },
@@ -379,6 +385,66 @@ class RelayReconnectionTest {
 
         assertEquals(listOf(firstOpening, secondOpening), openedAt)
         Dispatchers.resetMain()
+    }
+
+    @Test
+    fun `prepared event is sent once per connection, no matter how often it is handed over`() = runTest {
+        val relays = connectedRelayManager()
+
+        repeat(2) { relays.sendPreparedEvent(event, NostrRelayManager.defaultRelays()) }
+        runCurrent()
+
+        assertEquals(1, sockets.last().timesSent(event))
+    }
+
+    @Test
+    fun `prepared event waits on a new connection until it is handed over again`() = runTest {
+        val relays = connectedRelayManager()
+        relays.sendPreparedEvent(event, NostrRelayManager.defaultRelays())
+        runCurrent()
+
+        relays.onNetworkChanged()
+        runCurrent()
+        sockets.last().open()
+        runCurrent()
+        assertEquals(0, sockets.last().timesSent(event))
+
+        relays.sendPreparedEvent(event, NostrRelayManager.defaultRelays())
+        runCurrent()
+        assertEquals(1, sockets.last().timesSent(event))
+    }
+
+    @Test
+    fun `prepared event that one relay accepted goes to the others by itself`() = runTest {
+        val relays = relayManager()
+        relays.connect()
+        runCurrent()
+        otherSockets.single().open()
+        sockets.last().fail(IOException())
+        relays.sendPreparedEvent(event, NostrRelayManager.defaultRelays())
+        runCurrent()
+        otherSockets.single().accept(event)
+
+        waitForRetry()
+        sockets.last().open()
+
+        assertEquals(2, sockets.size)
+        assertEquals(1, sockets.last().timesSent(event))
+    }
+
+    @Test
+    fun `cancelled event is not sent on the next connection`() = runTest {
+        val relays = connectedRelayManager()
+        relays.sendEvent(event)
+        runCurrent()
+
+        relays.cancelEvent(event.id)
+        relays.onNetworkChanged()
+        runCurrent()
+        sockets.last().open()
+
+        assertEquals(2, sockets.size)
+        assertEquals(0, sockets.last().timesSent(event))
     }
 
     @Test
