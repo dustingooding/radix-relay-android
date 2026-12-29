@@ -31,10 +31,27 @@ class NostrRelayManager internal constructor(
     private val random: Random = Random.Default,
     /** Any steadily growing time, because only differences matter */
     private val clockMs: () -> Long = { TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) },
-    private val unixTimeMs: () -> Long = System::currentTimeMillis
+    private val unixTimeMs: () -> Long = System::currentTimeMillis,
+    private val nearestRelays: (geohash: String, count: Int) -> List<String> =
+        RelayDirectory::closestRelaysForGeohash
 ) {
     
     companion object {
+        private val DEFAULT_RELAYS = listOf(
+            "wss://relay.damus.io",
+            "wss://relay.primal.net",
+            "wss://offchain.pub",
+            "wss://nostr21.com"
+        )
+
+        /** Default relays of the bitchat apps that are not among ours */
+        private val BITCHAT_RELAYS = listOf(
+            "wss://relay.ditto.pub",
+            "wss://nostr.bitcoiner.social",
+            "wss://nostr.data.haus"
+        )
+
+        /** Reads the lists above when it is created */
         @JvmStatic
         val shared = NostrRelayManager()
         
@@ -47,14 +64,6 @@ class NostrRelayManager internal constructor(
             return shared
         }
 
-        // Default relay list (same as iOS)
-        private val DEFAULT_RELAYS = listOf(
-            "wss://relay.damus.io",
-            "wss://relay.primal.net",
-            "wss://offchain.pub",
-            "wss://nostr21.com"
-        )
-        
         // Exponential backoff configuration (same as iOS)
         private const val INITIAL_BACKOFF_INTERVAL = com.radixrelay.android.util.AppConstants.Nostr.INITIAL_BACKOFF_INTERVAL_MS  // 1 second
         private const val MAX_BACKOFF_INTERVAL = com.radixrelay.android.util.AppConstants.Nostr.MAX_BACKOFF_INTERVAL_MS    // 5 minutes
@@ -68,7 +77,11 @@ class NostrRelayManager internal constructor(
             pendingGiftWrapIDs.add(id)
         }
 
+        /** Relays that the Radix Relay desktop app uses too */
         fun defaultRelays(): List<String> = DEFAULT_RELAYS
+
+        /** Relays where bitchat apps and we find each other's account messages */
+        fun accountRelays(): List<String> = DEFAULT_RELAYS + BITCHAT_RELAYS
 
         private fun signalFlow() = MutableSharedFlow<String>(
             extraBufferCapacity = 256,
@@ -175,7 +188,7 @@ class NostrRelayManager internal constructor(
      */
     fun ensureGeohashRelaysConnected(geohash: String, nRelays: Int = 5, includeDefaults: Boolean = false) {
         try {
-            val nearest = RelayDirectory.closestRelaysForGeohash(geohash, nRelays)
+            val nearest = nearestRelays(geohash, nRelays)
             val selected = if (includeDefaults) {
                 (nearest + Companion.defaultRelays()).toSet()
             } else nearest.toSet()
@@ -264,15 +277,8 @@ class NostrRelayManager internal constructor(
     }
 
     init {
-        // Initialize with default relays - avoid static initialization order issues
         try {
-            val defaultRelayUrls = listOf(
-                "wss://relay.damus.io",
-                "wss://relay.primal.net",
-                "wss://offchain.pub",
-                "wss://nostr21.com"
-            )
-            relaysList.addAll(defaultRelayUrls.map { Relay(it) })
+            relaysList.addAll(accountRelays().map { Relay(it) })
             _relays.value = relaysList.toList()
             updateConnectionStatus()
             Log.d(TAG, "✅ NostrRelayManager initialized with ${relaysList.size} default relays")

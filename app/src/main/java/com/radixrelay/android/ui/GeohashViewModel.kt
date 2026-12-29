@@ -83,7 +83,7 @@ class GeohashViewModel(
         val identity = NostrIdentityBridge.getCurrentNostrIdentity(getApplication())
         if (identity != null) {
             // Use global chat-messages only for full account DMs (mesh context). For geohash DMs, subscribe per-geohash below.
-            subscriptionManager.subscribeGiftWraps(
+            subscriptionManager.subscribeAccountMessages(
                 pubkey = identity.publicKeyHex,
                 sinceMs = System.currentTimeMillis() - 172800000L,
                 id = "chat-messages",

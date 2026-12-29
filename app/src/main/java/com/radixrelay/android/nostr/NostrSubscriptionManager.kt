@@ -20,6 +20,11 @@ class NostrSubscriptionManager(
     fun connect() = scope.launch { runCatching { relayManager.connect() }.onFailure { Log.e(TAG, "connect failed: ${it.message}") } }
     fun disconnect() = scope.launch { runCatching { relayManager.disconnect() }.onFailure { Log.e(TAG, "disconnect failed: ${it.message}") } }
 
+    fun subscribeAccountMessages(pubkey: String, sinceMs: Long, id: String, handler: (NostrEvent) -> Unit) {
+        scope.launch { AccountRelays(relayManager).subscribe(pubkey, sinceMs, id, handler) }
+    }
+
+    /** For location identities, which receive on every relay, because bitchat apps send to their default relays */
     fun subscribeGiftWraps(pubkey: String, sinceMs: Long, id: String, handler: (NostrEvent) -> Unit) {
         scope.launch {
             val filter = NostrFilter.giftWrapsFor(pubkey, sinceMs)

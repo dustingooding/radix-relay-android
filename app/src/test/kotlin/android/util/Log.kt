@@ -26,3 +26,8 @@ fun i(tag: String, msg: String): Int {
     println("INFO: $tag: $msg")
     return 0;
 }
+
+fun println(priority: Int, tag: String, msg: String): Int {
+    println("$priority: $tag: $msg")
+    return 0;
+}

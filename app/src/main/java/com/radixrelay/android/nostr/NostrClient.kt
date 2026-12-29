@@ -118,7 +118,7 @@ class NostrClient private constructor(private val context: Context) {
                 // Track and send all gift wraps
                 giftWraps.forEach { wrap ->
                     NostrRelayManager.registerPendingGiftWrap(wrap.id)
-                    relayManager.sendEvent(wrap)
+                    AccountRelays(relayManager).send(wrap)
                 }
                 
                 Log.i(TAG, "📤 Sent private message to ${recipientNpub.take(16)}...")
@@ -141,16 +141,12 @@ class NostrClient private constructor(private val context: Context) {
             return
         }
         
-        val filter = NostrFilter.giftWrapsFor(
-            pubkey = identity.publicKeyHex,
-            since = System.currentTimeMillis() - 172800000L // Last 48 hours (align with NIP-17 randomization)
-        )
-        
-        relayManager.subscribe(filter, "private-messages", { giftWrap ->
+        val lastTwoDays = System.currentTimeMillis() - 172800000L // align with NIP-17 randomization
+        AccountRelays(relayManager).subscribe(identity.publicKeyHex, lastTwoDays, "private-messages") { giftWrap ->
             scope.launch {
                 handlePrivateMessage(giftWrap, handler)
             }
-        })
+        }
         
         Log.i(TAG, "🔑 Subscribed to private messages for: ${identity.getShortNpub()}")
     }

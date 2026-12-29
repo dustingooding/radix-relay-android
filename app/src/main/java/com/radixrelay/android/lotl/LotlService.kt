@@ -7,6 +7,7 @@ import com.radixrelay.android.favorites.FavoritesChangeListener
 import com.radixrelay.android.favorites.FavoritesPersistenceService
 import com.radixrelay.android.identity.SecureIdentityStateManager
 import com.radixrelay.android.model.DeliveryStatus
+import com.radixrelay.android.nostr.AccountRelays
 import com.radixrelay.android.nostr.Bech32
 import com.radixrelay.android.nostr.NostrEvent
 import com.radixrelay.android.nostr.NostrFilter
@@ -36,6 +37,8 @@ import java.util.concurrent.ConcurrentLinkedQueue
 class LotlService private constructor(private val context: Context) : LotlEnvironment {
     private val secrets = SecureIdentityStateManager(context).secretStore
     private val relays = NostrRelayManager.getInstance(context)
+    private val lotlRelays = LotlRelays(relays)
+    private val accountRelays = AccountRelays(relays)
     private val messenger = LotlMessenger(
         LotlDatabase(File(context.noBackupFilesDir, "lotl.db"), secrets),
         LotlContacts(secrets),
@@ -144,7 +147,7 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
 
     /** Renews connections that may have died while Android had stopped the app, and lets messages arrive */
     suspend fun catchUp() {
-        NostrRelayManager.defaultRelays().forEach(relays::retryConnection)
+        NostrRelayManager.accountRelays().forEach(relays::retryConnection)
         delay(CATCH_UP_MS)
     }
 
@@ -156,19 +159,16 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
     ) {
         val publicKey = checkNotNull(messenger.publicKey)
         val handler = { event: NostrEvent -> onCheckedGiftWrap(event, onMessage, onOtherGiftWrap) }
-        relays.subscribe(
-            filter = NostrFilter.giftWrapsFor(
-                identity.publicKeyHex, System.currentTimeMillis() - NIP17_LOOKBACK_MS
-            ),
+        accountRelays.subscribe(
+            pubkey = identity.publicKeyHex,
+            sinceMs = System.currentTimeMillis() - NIP17_LOOKBACK_MS,
             id = CHECK_OTHERS_SUBSCRIPTION,
-            handler = handler,
-            targetRelayUrls = NostrRelayManager.defaultRelays()
+            handler = handler
         )
-        relays.subscribe(
+        lotlRelays.subscribe(
             filter = NostrFilter.lotlMessagesFor(publicKey, messenger.messagesSinceMs()),
             id = CHECK_SUBSCRIPTION,
             handler = handler,
-            targetRelayUrls = NostrRelayManager.defaultRelays(),
             onEndOfStoredEvents = { openedAtMs ->
                 scope.launch {
                     messenger.recordSync(openedAtMs)
@@ -222,7 +222,7 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
         unread.clear()
         keptForApp.clear()
         synchronized(introducedTo) { introducedTo.clear() }
-        withdrawal?.let { relays.sendOnceIfConnected(it, NostrRelayManager.defaultRelays()) }
+        withdrawal?.let { lotlRelays.publishOnce(it) }
     }
 
     val contacts: StateFlow<List<LotlContact>> get() = messenger.allContacts
@@ -238,11 +238,10 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
         scope.launch {
             if (messenger.publicKey == null || isDiscovering) return@launch
             isDiscovering = true
-            relays.subscribe(
+            lotlRelays.subscribe(
                 filter = NostrFilter.preKeyBundles(RadixProtocol.BUNDLE_TAG),
                 id = DIRECTORY_SUBSCRIPTION,
-                handler = ::onBundle,
-                targetRelayUrls = NostrRelayManager.defaultRelays()
+                handler = ::onBundle
             )
         }
     }
@@ -288,14 +287,11 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
 
     // MARK: - LotlEnvironment
 
-    override fun isConnected(): Boolean = relays.isConnectedToAny(NostrRelayManager.defaultRelays())
+    override fun isConnected(): Boolean = lotlRelays.isConnected()
 
-    // Location relays never see lotl traffic, so they cannot connect it to a place
-    override fun publish(event: NostrEvent) =
-        relays.sendEvent(event, NostrRelayManager.defaultRelays())
+    override fun publish(event: NostrEvent) = lotlRelays.publish(event)
 
-    override fun publishMessage(event: NostrEvent) =
-        relays.sendPreparedEvent(event, NostrRelayManager.defaultRelays())
+    override fun publishMessage(event: NostrEvent) = lotlRelays.publishMessage(event)
 
     override fun stopPublishing(eventID: String) = relays.cancelEvent(eventID)
 
@@ -304,11 +300,10 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
             relays.unsubscribe(BUNDLES_SUBSCRIPTION)
             return
         }
-        relays.subscribe(
+        lotlRelays.subscribe(
             filter = NostrFilter.preKeyBundles(RadixProtocol.BUNDLE_TAG, authors),
             id = BUNDLES_SUBSCRIPTION,
-            handler = ::onBundle,
-            targetRelayUrls = NostrRelayManager.defaultRelays()
+            handler = ::onBundle
         )
     }
 
@@ -338,11 +333,10 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
 
     private fun subscribeToMessages(onGiftWrap: (NostrEvent) -> Unit) {
         val publicKey = messenger.publicKey ?: return
-        relays.subscribe(
+        lotlRelays.subscribe(
             filter = NostrFilter.lotlMessagesFor(publicKey, messenger.messagesSinceMs()),
             id = MESSAGES_SUBSCRIPTION,
             handler = onGiftWrap,
-            targetRelayUrls = NostrRelayManager.defaultRelays(),
             onEndOfStoredEvents = { openedAtMs -> scope.launch { messenger.recordSync(openedAtMs) } }
         )
     }
