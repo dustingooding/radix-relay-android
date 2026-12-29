@@ -93,7 +93,7 @@ class NostrTransport(
     fun sendPrivateMessageFromAccount(content: String, recipientHex: String, messageID: String) {
         transportScope.launch {
             try {
-                val packet = NostrEmbeddedBitChat.encodePMForNostrNoRecipient(content, messageID, senderPeerID)
+                val packet = NostrEmbeddedBitChat.encodePMForNostrNoRecipient(content, messageID)
                 if (packet == null) {
                     Log.e(TAG, "Failed to embed private message")
                     return@launch
@@ -107,12 +107,12 @@ class NostrTransport(
 
     private fun sendPrivateMessageToLotlContact(content: String, recipientHex: String, messageID: String) {
         // Packets hold at most 255 bytes. Longer messages go as plain text, without receipts.
-        val packet = NostrEmbeddedBitChat.encodePMForNostrNoRecipient(content, messageID, senderPeerID)
+        val packet = NostrEmbeddedBitChat.encodePMForNostrNoRecipient(content, messageID)
         lotl.send(recipientHex, packet ?: content, text = content, messageID = messageID)
     }
 
     fun sendAckToLotlContact(type: NoisePayloadType, messageID: String, recipientHex: String) {
-        val packet = NostrEmbeddedBitChat.encodeAckForNostrNoRecipient(type, messageID, senderPeerID) ?: return
+        val packet = NostrEmbeddedBitChat.encodeAckForNostrNoRecipient(type, messageID) ?: return
         lotl.send(recipientHex, packet)
     }
 
@@ -221,8 +221,7 @@ class NostrTransport(
                 
                 val embedded = NostrEmbeddedBitChat.encodeAckForNostrNoRecipient(
                     type = NoisePayloadType.DELIVERED,
-                    messageID = messageID,
-                    senderPeerID = senderPeerID
+                    messageID = messageID
                 )
                 
                 if (embedded == null) return@launch
@@ -256,8 +255,7 @@ class NostrTransport(
                 
                 val embedded = NostrEmbeddedBitChat.encodeAckForNostrNoRecipient(
                     type = NoisePayloadType.READ_RECEIPT,
-                    messageID = messageID,
-                    senderPeerID = senderPeerID
+                    messageID = messageID
                 )
                 
                 if (embedded == null) return@launch
@@ -307,8 +305,7 @@ class NostrTransport(
                 // Build embedded BitChat packet without recipient peer ID
                 val embedded = NostrEmbeddedBitChat.encodePMForNostrNoRecipient(
                     content = content,
-                    messageID = messageID,
-                    senderPeerID = senderPeerID
+                    messageID = messageID
                 ) ?: run {
                     Log.e(TAG, "NostrTransport: failed to embed geohash PM packet")
                     return@launch
