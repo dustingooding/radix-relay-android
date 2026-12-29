@@ -36,16 +36,17 @@ The presence event mimics the structure of a geohash chat message (Kind 20000) b
 
 ### 1. Broadcasting Presence
 
-Clients MUST broadcast a Kind 20001 presence event globally when the app is open, regardless of which screen the user is viewing.
+Clients broadcast a Kind 20001 presence event only in the geohash channel that is open.
 
-*   **Global Heartbeat:**
-    *   **Trigger:** Application start / initialization, or whenever location (available geohashes) changes.
-    *   **Frequency:** Randomized loop interval between **40s and 80s** (average 60s).
-    *   **Scope:** Sent to *all* geohash channels corresponding to the device's *current physical location*.
+*   **Heartbeat:**
+    *   **Trigger:** The user opens a geohash channel. It stops when the user opens another channel or the mesh.
+    *   **Frequency:** Randomized interval between **40s and 80s** (average 60s). The first event follows 1-10 seconds after opening the channel.
+    *   **Scope:** *Only* the open channel. Nothing is sent to the other channels at the device's physical location, so they do not reveal where the user is. This also holds while the user is teleported to another place.
+    *   **Difference to bitchat:** bitchat apps announce presence in all channels at the physical location. Their participant counts therefore include our users only in the channel that they have open.
     *   **Privacy Restriction:** Presence MUST ONLY be broadcast to low-precision geohash levels to protect user privacy. Specifically:
         *   **Allowed:** `REGION` (precision 2), `PROVINCE` (precision 4), `CITY` (precision 5).
         *   **Denied:** `NEIGHBORHOOD` (precision 6), `BLOCK` (precision 7), `BUILDING` (precision 8+).
-    *   **Decorrelation:** Individual broadcasts within a heartbeat loop must be separated by random delays (e.g., 2-5 seconds) to prevent temporal correlation of public keys across different geohash levels. The main loop delay is adjusted to maintain the target average cadence.
+    *   **No Retries:** A presence event is sent only to relays that are connected at that moment, and never kept for later.
 
 ### 2. Subscribing to Presence
 
@@ -79,10 +80,10 @@ The presentation of the participant count depends on the geohash precision level
 
 *   **`NostrKind.GEOHASH_PRESENCE`**: Added constant `20001`.
 *   **`NostrProtocol.createGeohashPresenceEvent`**: Helper to generate the event.
+*   **`PresenceHeartbeat`**: Follows the open channel, skips channels with `precision > 5`, and contains the random times.
 *   **`GeohashViewModel`**:
-    *   `startGlobalPresenceHeartbeat()`: Coroutine that `collectLatest` on `LocationChannelManager.availableChannels`.
-    *   Implements randomized loop logic (40-80s) and per-broadcast random delays (2-5s).
-    *   Filters channels by `precision <= 5` before broadcasting.
+    *   `startPresenceHeartbeat()`: Runs `PresenceHeartbeat` on `LocationChannelManager.selectedChannel`.
+    *   `announcePresence()`: Sends the event, but not while a background check has woken the app.
 *   **`GeohashMessageHandler`**:
     *   Refactored `onEvent` to update participant counts for both Kind 20000 and 20001.
 *   **`LocationChannelsSheet`**:
@@ -91,6 +92,6 @@ The presentation of the participant count depends on the geohash precision level
 ## Benefits
 
 *   **Accuracy:** Counts reflect both active listeners (via heartbeats) and active speakers (via messages).
-*   **Privacy:** High-precision location presence is NOT broadcast. Temporal correlation between different levels is obfuscated via random delays.
-*   **Consistency:** "Online" status is maintained globally while the app is open.
+*   **Privacy:** Presence is broadcast only in the open channel, and never in high-precision channels.
+*   **Consistency:** "Online" status is maintained in the open channel, regardless of which screen the user is viewing.
 *   **Transparency:** The UI correctly reflects uncertainty (`?`) when privacy rules prevent accurate passive counting.
