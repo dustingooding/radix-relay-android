@@ -42,15 +42,15 @@ class RelayRolesTest {
         sockets.filterValues { socket -> socket.sentText.any { text in it } }.keys
 
     @Test
-    fun `the app connects to all relays of our account`() {
+    fun `the app connects to the default relays`() {
         assertEquals(
-            (LOTL_RELAYS + BITCHAT_RELAYS).map { "wss://$it" }.toSet(),
+            DEFAULT_RELAYS.map { "wss://$it" }.toSet(),
             NostrRelayManager.shared.getRelayStatuses().map { it.url }.toSet()
         )
     }
 
     @Test
-    fun `account messages go to our default relays and those of bitchat`() = runTest {
+    fun `account messages go to the default relays, but not to location relays`() = runTest {
         val account = AccountRelays(connectedRelayManager())
 
         account.subscribe(ACCOUNT, sinceMs = 0, id = "account", handler = {})
@@ -58,12 +58,12 @@ class RelayRolesTest {
         openAll()
 
         assertEquals(setOf(LOCATION_RELAY), relaysThatSaw("location"))
-        assertEquals(LOTL_RELAYS + BITCHAT_RELAYS, relaysThatSaw(ACCOUNT))
-        assertEquals(LOTL_RELAYS + BITCHAT_RELAYS, relaysThatSaw(event.id))
+        assertEquals(DEFAULT_RELAYS, relaysThatSaw(ACCOUNT))
+        assertEquals(DEFAULT_RELAYS, relaysThatSaw(event.id))
     }
 
     @Test
-    fun `lotl traffic stays on the relays that the desktop app uses`() = runTest {
+    fun `lotl traffic goes to the default relays, but not to location relays`() = runTest {
         val lotl = LotlRelays(connectedRelayManager())
 
         lotl.subscribe(NostrFilter(), "messages", {})
@@ -75,30 +75,30 @@ class RelayRolesTest {
         runCurrent()
 
         listOf("messages", event.id, message.id, farewell.id).forEach { text ->
-            assertEquals(LOTL_RELAYS, relaysThatSaw(text))
+            assertEquals(DEFAULT_RELAYS, relaysThatSaw(text))
         }
     }
 
     @Test
     fun `relay that refuses an account message does not keep it from the others`() = runTest {
         val relays = connectedRelayManager()
-        sockets.getValue("relay.damus.io").open()
+        sockets.getValue("offchain.pub").open()
         AccountRelays(relays).send(event)
         runCurrent()
 
-        sockets.getValue("relay.damus.io").reject(event)
+        sockets.getValue("offchain.pub").reject(event)
         runCurrent()
-        (LOTL_RELAYS + BITCHAT_RELAYS - "relay.damus.io").forEach { sockets.getValue(it).open() }
+        (DEFAULT_RELAYS - "offchain.pub").forEach { sockets.getValue(it).open() }
         runCurrent()
 
-        assertEquals(LOTL_RELAYS + BITCHAT_RELAYS, relaysThatSaw(event.id))
+        assertEquals(DEFAULT_RELAYS, relaysThatSaw(event.id))
     }
 
     private companion object {
         const val LOCATION_RELAY = "location.example"
-        val LOTL_RELAYS = setOf("relay.damus.io", "relay.primal.net", "offchain.pub", "nostr21.com")
-        val BITCHAT_RELAYS =
-            setOf("relay.primal.net", "relay.ditto.pub", "nostr.bitcoiner.social", "nostr.data.haus")
+        val DEFAULT_RELAYS = setOf(
+            "relay.primal.net", "offchain.pub", "relay.ditto.pub", "nostr.bitcoiner.social", "nostr.data.haus"
+        )
         val ACCOUNT = "a".repeat(64)
 
         val event = giftWrap("1")

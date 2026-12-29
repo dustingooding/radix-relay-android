@@ -7,8 +7,7 @@ import com.radixrelay.android.nostr.NostrRelayManager
 /**
  * Carries lotl traffic.
  *
- * Only relays that the desktop app uses may accept a message, because the first acceptance takes it
- * out of the queue. Location relays are left out, because they could connect the traffic to a place.
+ * Location relays are left out, because they could connect the traffic to a place.
  */
 class LotlRelays(private val relays: NostrRelayManager) {
     private val urls = NostrRelayManager.defaultRelays()

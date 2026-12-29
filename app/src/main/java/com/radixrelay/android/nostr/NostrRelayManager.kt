@@ -37,21 +37,19 @@ class NostrRelayManager internal constructor(
 ) {
     
     companion object {
+        /**
+         * These relays carry private messages, so they must return the gift wraps and the lotl key
+         * bundles that they accept. All but offchain.pub are also default relays of the bitchat apps.
+         */
         private val DEFAULT_RELAYS = listOf(
-            "wss://relay.damus.io",
             "wss://relay.primal.net",
             "wss://offchain.pub",
-            "wss://nostr21.com"
-        )
-
-        /** Default relays of the bitchat apps that are not among ours */
-        private val BITCHAT_RELAYS = listOf(
             "wss://relay.ditto.pub",
             "wss://nostr.bitcoiner.social",
             "wss://nostr.data.haus"
         )
 
-        /** Reads the lists above when it is created */
+        /** Reads the list above when it is created */
         @JvmStatic
         val shared = NostrRelayManager()
         
@@ -77,11 +75,7 @@ class NostrRelayManager internal constructor(
             pendingGiftWrapIDs.add(id)
         }
 
-        /** Relays that the Radix Relay desktop app uses too */
         fun defaultRelays(): List<String> = DEFAULT_RELAYS
-
-        /** Relays where bitchat apps and we find each other's account messages */
-        fun accountRelays(): List<String> = DEFAULT_RELAYS + BITCHAT_RELAYS
 
         private fun signalFlow() = MutableSharedFlow<String>(
             extraBufferCapacity = 256,
@@ -278,7 +272,7 @@ class NostrRelayManager internal constructor(
 
     init {
         try {
-            relaysList.addAll(accountRelays().map { Relay(it) })
+            relaysList.addAll(defaultRelays().map { Relay(it) })
             _relays.value = relaysList.toList()
             updateConnectionStatus()
             Log.d(TAG, "✅ NostrRelayManager initialized with ${relaysList.size} default relays")
