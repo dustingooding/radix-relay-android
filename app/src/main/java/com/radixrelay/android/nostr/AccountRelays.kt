@@ -6,7 +6,7 @@ package com.radixrelay.android.nostr
  * Location relays are left out, because they could connect our account to a place.
  */
 class AccountRelays(private val relays: NostrRelayManager) {
-    private val urls = NostrRelayManager.accountRelays()
+    private val urls = NostrRelayManager.defaultRelays()
 
     fun send(event: NostrEvent) = relays.sendEvent(event, urls)
 

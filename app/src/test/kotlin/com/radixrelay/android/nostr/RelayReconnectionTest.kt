@@ -21,10 +21,10 @@ import kotlin.random.Random
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RelayReconnectionTest {
-    /** All attempts to reach the first default relay */
+    /** All attempts to reach one default relay */
     private val sockets = mutableListOf<FakeSocket>()
 
-    /** All attempts to reach the second default relay */
+    /** All attempts to reach another default relay */
     private val otherSockets = mutableListOf<FakeSocket>()
 
     private fun TestScope.relayManager(randomFraction: Double = 0.0) = NostrRelayManager(
@@ -32,7 +32,7 @@ class RelayReconnectionTest {
             WebSocket.Factory { request, listener ->
                 FakeSocket(request, listener).also {
                     when (request.url.host) {
-                        "relay.damus.io" -> sockets += it
+                        "offchain.pub" -> sockets += it
                         "relay.primal.net" -> otherSockets += it
                     }
                 }
@@ -76,7 +76,7 @@ class RelayReconnectionTest {
         relayManager().connect()
         runCurrent()
 
-        sockets.single().fail(UnknownHostException("Unable to resolve host \"relay.damus.io\""))
+        sockets.single().fail(UnknownHostException("Unable to resolve host \"offchain.pub\""))
         waitForRetry()
 
         assertEquals(2, sockets.size)
@@ -362,7 +362,7 @@ class RelayReconnectionTest {
         manager.connect()
         runCurrent()
         manager.subscribe(NostrFilter(), "account", {}, targetRelayUrls = listOf("wss://relay.primal.net"))
-        manager.subscribe(NostrFilter(), "location", {}, targetRelayUrls = listOf("wss://relay.damus.io"))
+        manager.subscribe(NostrFilter(), "location", {}, targetRelayUrls = listOf("wss://offchain.pub"))
 
         sockets.single().open()
         otherSockets.single().open()
@@ -376,7 +376,7 @@ class RelayReconnectionTest {
     fun `relay with two purposes keeps the location chat after a reconnection`() = runTest {
         val manager = connectedRelayManager()
         manager.subscribe(NostrFilter(), "account", {}, targetRelayUrls = NostrRelayManager.defaultRelays())
-        manager.subscribe(NostrFilter(), "location", {}, targetRelayUrls = listOf("wss://relay.damus.io"))
+        manager.subscribe(NostrFilter(), "location", {}, targetRelayUrls = listOf("wss://offchain.pub"))
         manager.subscribe(NostrFilter(), "location messages", {})
         runCurrent()
 

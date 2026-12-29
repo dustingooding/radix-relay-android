@@ -147,7 +147,7 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
 
     /** Renews connections that may have died while Android had stopped the app, and lets messages arrive */
     suspend fun catchUp() {
-        NostrRelayManager.accountRelays().forEach(relays::retryConnection)
+        NostrRelayManager.defaultRelays().forEach(relays::retryConnection)
         delay(CATCH_UP_MS)
     }
 
