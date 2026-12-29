@@ -43,6 +43,7 @@ class NostrTransport(
     private val readQueue = ConcurrentLinkedQueue<QueuedRead>()
     private var isSendingReadAcks = false
     private val lotl by lazy { LotlService.getInstance(context) }
+    private val accountRelays by lazy { AccountRelays(NostrRelayManager.getInstance(context)) }
     private val transportScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     
     // MARK: - Transport Interface Methods
@@ -116,6 +117,18 @@ class NostrTransport(
         lotl.send(recipientHex, packet)
     }
 
+    /** Acknowledges a message to our account over NIP-17, also from people who are not favorites */
+    fun sendAckFromAccount(type: NoisePayloadType, messageID: String, recipientHex: String) {
+        transportScope.launch {
+            try {
+                val ack = NostrEmbeddedBitChat.encodeAckForNostrNoRecipient(type, messageID) ?: return@launch
+                sendOverNip17(ack, recipientHex)
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to acknowledge from our account: ${e.message}")
+            }
+        }
+    }
+
     /** Sends an ack over the protocol that the recipient uses */
     private fun sendAck(type: NoisePayloadType, messageID: String, to: String) {
         val recipientHex = resolveRecipientHex(to) ?: return
@@ -138,9 +151,7 @@ class NostrTransport(
             Log.e(TAG, "No Nostr identity available")
             return
         }
-        NostrProtocol.createPrivateMessage(content, recipientHex, senderIdentity).forEach { event ->
-            NostrRelayManager.getInstance(context).sendEvent(event)
-        }
+        NostrProtocol.createPrivateMessage(content, recipientHex, senderIdentity).forEach(accountRelays::send)
     }
 
     fun sendReadReceipt(receipt: ReadReceipt, to: String) {

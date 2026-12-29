@@ -10,48 +10,17 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
-import okhttp3.Protocol
-import okhttp3.Request
-import okhttp3.Response
 import okhttp3.WebSocket
-import okhttp3.WebSocketListener
-import okio.ByteString
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
-import java.net.ProtocolException
 import java.net.UnknownHostException
 import kotlin.random.Random
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RelayReconnectionTest {
-    private class FakeSocket(private val request: Request, private val listener: WebSocketListener) : WebSocket {
-        val sentText = mutableListOf<String>()
-
-        override fun request() = request
-        override fun queueSize() = 0L
-        override fun send(text: String) = sentText.add(text)
-        override fun send(bytes: ByteString) = true
-        override fun close(code: Int, reason: String?) = true
-        override fun cancel() = Unit
-
-        fun open() = listener.onOpen(this, response(101))
-
-        fun accept(event: NostrEvent) = listener.onMessage(this, """["OK","${event.id}",true,""]""")
-        fun endStoredEvents(subscription: String) = listener.onMessage(this, """["EOSE","$subscription"]""")
-        fun timesSent(event: NostrEvent) = sentText.count { event.id in it }
-        fun finishClosing() = listener.onClosed(this, 1000, "")
-        fun fail(error: Throwable) = listener.onFailure(this, error, null)
-
-        /** The server answers, but does not open a WebSocket */
-        fun refuse() = listener.onFailure(this, ProtocolException("Expected HTTP 101 response"), response(503))
-
-        private fun response(code: Int) =
-            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("").build()
-    }
-
     /** All attempts to reach the first default relay */
     private val sockets = mutableListOf<FakeSocket>()
 
@@ -385,6 +354,43 @@ class RelayReconnectionTest {
 
         assertEquals(listOf(firstOpening, secondOpening), openedAt)
         Dispatchers.resetMain()
+    }
+
+    @Test
+    fun `relay for one purpose never sees a subscription for another`() = runTest {
+        val manager = relayManager()
+        manager.connect()
+        runCurrent()
+        manager.subscribe(NostrFilter(), "account", {}, targetRelayUrls = listOf("wss://relay.primal.net"))
+        manager.subscribe(NostrFilter(), "location", {}, targetRelayUrls = listOf("wss://relay.damus.io"))
+
+        sockets.single().open()
+        otherSockets.single().open()
+        runCurrent()
+
+        assertFalse(sockets.single().sentText.any { "account" in it })
+        assertFalse(otherSockets.single().sentText.any { "location" in it })
+    }
+
+    @Test
+    fun `relay with two purposes keeps the location chat after a reconnection`() = runTest {
+        val manager = connectedRelayManager()
+        manager.subscribe(NostrFilter(), "account", {}, targetRelayUrls = NostrRelayManager.defaultRelays())
+        manager.subscribe(NostrFilter(), "location", {}, targetRelayUrls = listOf("wss://relay.damus.io"))
+        manager.subscribe(NostrFilter(), "location messages", {})
+        runCurrent()
+
+        sockets.single().fail(IOException("lost"))
+        waitForRetry()
+        sockets.last().open()
+        runCurrent()
+
+        assertEquals(2, sockets.size)
+        sockets.forEach { socket ->
+            listOf("account", "location", "location messages").forEach { id ->
+                assertEquals(1, socket.sentText.count { "\"$id\"" in it })
+            }
+        }
     }
 
     @Test

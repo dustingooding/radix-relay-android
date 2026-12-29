@@ -303,13 +303,15 @@ class NostrDirectMessageHandler(
         ourIdentity: NostrIdentity
     ) {
         val usesLotl = lotl.findContact(recipientPubkey) != null
-        when {
-            nostrRoute(convKey, usesLotl) == NostrRoute.Lotl ->
-                nostrTransport.sendAckToLotlContact(type, messageID, recipientPubkey)
-            type == NoisePayloadType.DELIVERED ->
-                nostrTransport.sendDeliveryAckGeohash(messageID, recipientPubkey, ourIdentity)
-            else ->
-                nostrTransport.sendReadReceiptGeohash(messageID, recipientPubkey, ourIdentity)
+        when (nostrRoute(convKey, usesLotl)) {
+            NostrRoute.Lotl -> nostrTransport.sendAckToLotlContact(type, messageID, recipientPubkey)
+            NostrRoute.Account -> nostrTransport.sendAckFromAccount(type, messageID, recipientPubkey)
+            is NostrRoute.Location ->
+                if (type == NoisePayloadType.DELIVERED) {
+                    nostrTransport.sendDeliveryAckGeohash(messageID, recipientPubkey, ourIdentity)
+                } else {
+                    nostrTransport.sendReadReceiptGeohash(messageID, recipientPubkey, ourIdentity)
+                }
         }
     }
 
