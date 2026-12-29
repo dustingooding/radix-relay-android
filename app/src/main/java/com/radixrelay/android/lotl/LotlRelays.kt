@@ -3,6 +3,7 @@ package com.radixrelay.android.lotl
 import com.radixrelay.android.nostr.NostrEvent
 import com.radixrelay.android.nostr.NostrFilter
 import com.radixrelay.android.nostr.NostrRelayManager
+import com.radixrelay.android.nostr.StoredEventsSync
 
 /**
  * Carries lotl traffic.
@@ -10,7 +11,7 @@ import com.radixrelay.android.nostr.NostrRelayManager
  * Location relays are left out, because they could connect the traffic to a place.
  */
 class LotlRelays(private val relays: NostrRelayManager) {
-    private val urls = NostrRelayManager.defaultRelays()
+    val urls = NostrRelayManager.defaultRelays()
 
     fun isConnected(): Boolean = relays.isConnectedToAny(urls)
 
@@ -18,7 +19,7 @@ class LotlRelays(private val relays: NostrRelayManager) {
     fun publish(event: NostrEvent) = relays.sendEvent(event, urls)
 
     /** See [NostrRelayManager.sendPreparedEvent] */
-    fun publishMessage(event: NostrEvent) = relays.sendPreparedEvent(event, urls)
+    fun publishPrepared(event: NostrEvent, urls: List<String> = this.urls) = relays.sendPreparedEvent(event, urls)
 
     /** See [NostrRelayManager.sendOnceIfConnected] */
     fun publishOnce(event: NostrEvent) = relays.sendOnceIfConnected(event, urls)
@@ -27,8 +28,8 @@ class LotlRelays(private val relays: NostrRelayManager) {
         filter: NostrFilter,
         id: String,
         handler: (NostrEvent) -> Unit,
-        onEndOfStoredEvents: ((openedAtMs: Long) -> Unit)? = null
+        startSync: ((relayUrl: String) -> StoredEventsSync)? = null
     ) {
-        relays.subscribe(filter, id, handler, urls, onEndOfStoredEvents)
+        relays.subscribe(filter, id, handler, urls, startSync)
     }
 }

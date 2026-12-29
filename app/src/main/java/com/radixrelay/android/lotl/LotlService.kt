@@ -15,6 +15,7 @@ import com.radixrelay.android.nostr.NostrIdentity
 import com.radixrelay.android.nostr.NostrIdentityBridge
 import com.radixrelay.android.nostr.NostrProtocol
 import com.radixrelay.android.nostr.NostrRelayManager
+import com.radixrelay.android.nostr.StoredEventsSync
 import com.radixrelay.android.nostr.toHexString
 import com.radixrelay.android.services.AppStateStore
 import com.radixrelay.android.services.SeenMessageStore
@@ -36,9 +37,9 @@ import java.util.concurrent.ConcurrentLinkedQueue
 /** Connects [LotlMessenger] to relays, favorites, and app storage */
 class LotlService private constructor(private val context: Context) : LotlEnvironment {
     private val secrets = SecureIdentityStateManager(context).secretStore
-    private val relays = NostrRelayManager.getInstance(context)
-    private val lotlRelays = LotlRelays(relays)
-    private val accountRelays = AccountRelays(relays)
+    private val relayManager = NostrRelayManager.getInstance(context)
+    private val lotlRelays = LotlRelays(relayManager)
+    private val accountRelays = AccountRelays(relayManager)
     private val messenger = LotlMessenger(
         LotlDatabase(File(context.noBackupFilesDir, "lotl.db"), secrets),
         LotlContacts(secrets),
@@ -78,8 +79,8 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
     }
 
     init {
-        scope.launch { relays.connectedRelays.collect { messenger.sendWaiting() } }
-        scope.launch { relays.acceptedEvents.collect(messenger::onAccepted) }
+        scope.launch { relayManager.connectedRelays.collect { if (it in lotlRelays.urls) messenger.onConnected() } }
+        scope.launch { relayManager.acceptedEvents.collect { messenger.onAccepted(it.eventID, it.relayUrl) } }
     }
 
     /**
@@ -91,7 +92,7 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
         appHandler = onGiftWrap
         scope.launch {
             // A background check may just have disconnected
-            relays.connect()
+            relayManager.connect()
             generateSequence(keptForApp::poll).forEach(onGiftWrap)
             try {
                 messenger.start()
@@ -128,26 +129,26 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
             withContext(dispatcher) {
                 messenger.open()
                 subscribeForCheck(identity, onMessage, onOtherGiftWrap) { storedEventsEnded.complete(Unit) }
-                relays.connect()
+                relayManager.connect()
             }
             withTimeoutOrNull(CHECK_TIMEOUT_MS) { storedEventsEnded.await() } ?: return
             delay(SLOWER_RELAYS_MS)
             withContext(dispatcher) { replaceUnusableKeys() }
             withTimeoutOrNull(PUBLISH_TIMEOUT_MS) {
-                while (relays.isWaitingForRelays()) delay(POLL_INTERVAL_MS)
+                while (relayManager.isWaitingForRelays()) delay(POLL_INTERVAL_MS)
             }
         } finally {
             withContext(NonCancellable + dispatcher) {
-                relays.unsubscribe(CHECK_SUBSCRIPTION)
-                relays.unsubscribe(CHECK_OTHERS_SUBSCRIPTION)
-                if (!isAppReceiving) relays.disconnect()
+                relayManager.unsubscribe(CHECK_SUBSCRIPTION)
+                relayManager.unsubscribe(CHECK_OTHERS_SUBSCRIPTION)
+                if (!isAppReceiving) relayManager.disconnect()
             }
         }
     }
 
     /** Renews connections that may have died while Android had stopped the app, and lets messages arrive */
     suspend fun catchUp() {
-        NostrRelayManager.defaultRelays().forEach(relays::retryConnection)
+        NostrRelayManager.defaultRelays().forEach(relayManager::retryConnection)
         delay(CATCH_UP_MS)
     }
 
@@ -166,15 +167,10 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
             handler = handler
         )
         lotlRelays.subscribe(
-            filter = NostrFilter.lotlMessagesFor(publicKey, messenger.messagesSinceMs()),
+            filter = NostrFilter.lotlMessagesFor(publicKey),
             id = CHECK_SUBSCRIPTION,
             handler = handler,
-            onEndOfStoredEvents = { openedAtMs ->
-                scope.launch {
-                    messenger.recordSync(openedAtMs)
-                    onEndOfStoredEvents()
-                }
-            }
+            startSync = { relay -> startSync(relay, onEndOfStoredEvents) }
         )
     }
 
@@ -199,10 +195,8 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
 
     private fun replaceUnusableKeys() {
         if (isAppReceiving) return
-        val isBundleStale = republishJob?.isActive == true
-        if (!messenger.maintainKeys() && !isBundleStale) return
         republishJob?.cancel()
-        messenger.publishBundle()
+        messenger.maintainKeys()
     }
 
     /**
@@ -216,7 +210,7 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
         resendJob?.cancel()
         resendJob = null
         republishJob?.cancel()
-        listOf(MESSAGES_SUBSCRIPTION, BUNDLES_SUBSCRIPTION, DIRECTORY_SUBSCRIPTION).forEach(relays::unsubscribe)
+        listOf(MESSAGES_SUBSCRIPTION, BUNDLES_SUBSCRIPTION, DIRECTORY_SUBSCRIPTION).forEach(relayManager::unsubscribe)
         isDiscovering = false
         val withdrawal = messenger.wipe()
         unread.clear()
@@ -287,17 +281,17 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
 
     // MARK: - LotlEnvironment
 
+    override val relays: List<String> get() = lotlRelays.urls
+
     override fun isConnected(): Boolean = lotlRelays.isConnected()
 
-    override fun publish(event: NostrEvent) = lotlRelays.publish(event)
+    override fun publish(event: NostrEvent, relays: List<String>) = lotlRelays.publishPrepared(event, relays)
 
-    override fun publishMessage(event: NostrEvent) = lotlRelays.publishMessage(event)
-
-    override fun stopPublishing(eventID: String) = relays.cancelEvent(eventID)
+    override fun stopPublishing(eventID: String) = relayManager.cancelEvent(eventID)
 
     override fun watchBundles(authors: List<String>) {
         if (authors.isEmpty()) {
-            relays.unsubscribe(BUNDLES_SUBSCRIPTION)
+            relayManager.unsubscribe(BUNDLES_SUBSCRIPTION)
             return
         }
         lotlRelays.subscribe(
@@ -315,7 +309,7 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
         republishJob?.cancel()
         republishJob = scope.launch {
             delay(REPUBLISH_DELAY_MS)
-            messenger.publishBundle()
+            messenger.renewBundle()
         }
     }
 
@@ -334,11 +328,26 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
     private fun subscribeToMessages(onGiftWrap: (NostrEvent) -> Unit) {
         val publicKey = messenger.publicKey ?: return
         lotlRelays.subscribe(
-            filter = NostrFilter.lotlMessagesFor(publicKey, messenger.messagesSinceMs()),
+            filter = NostrFilter.lotlMessagesFor(publicKey),
             id = MESSAGES_SUBSCRIPTION,
             handler = onGiftWrap,
-            onEndOfStoredEvents = { openedAtMs -> scope.launch { messenger.recordSync(openedAtMs) } }
+            startSync = { relay -> startSync(relay) }
         )
+    }
+
+    /** @param onComplete called when the relay has delivered everything it had stored */
+    private fun startSync(relay: String, onComplete: () -> Unit = {}): StoredEventsSync {
+        val sync = messenger.startSync(relay)
+        return object : StoredEventsSync {
+            override val since = sync.since
+
+            override fun onStoredEvents(events: List<NostrEvent>, requestOlder: (until: Long) -> Unit) {
+                scope.launch {
+                    val until = sync.nextUntil(events)
+                    if (until == null) onComplete() else requestOlder(until)
+                }
+            }
+        }
     }
 
     private fun startKeyMaintenance() {
@@ -346,7 +355,7 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
         maintenanceJob = scope.launch {
             while (isActive) {
                 delay(MAINTENANCE_INTERVAL_MS)
-                if (messenger.maintainKeys() && isConnected()) messenger.publishBundle()
+                messenger.maintainKeys()
             }
         }
     }
@@ -376,7 +385,7 @@ class LotlService private constructor(private val context: Context) : LotlEnviro
                 val isNew = synchronized(introducedTo) { introducedTo.add(recipient) }
                 if (isNew) {
                     NostrProtocol.createPrivateMessage(introduction, recipient, identity)
-                        .forEach(::publish)
+                        .forEach(lotlRelays::publish)
                 }
             }
     }

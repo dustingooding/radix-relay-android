@@ -154,6 +154,50 @@ impl From<lotl::NostrAnnouncement> for NostrAnnouncement {
     }
 }
 
+/// Whether others can open sessions from the bundle that we announced last
+#[cfg(feature = "nostr")]
+pub enum NostrBundleState {
+    NeverAnnounced,
+    Current,
+    NeedsReplacing,
+    /// Must not be replaced unless the user asks for it
+    Withdrawn,
+}
+
+#[cfg(feature = "nostr")]
+impl From<lotl::NostrBundleState> for NostrBundleState {
+    fn from(state: lotl::NostrBundleState) -> Self {
+        use lotl::NostrBundleState as Source;
+        match state {
+            Source::NeverAnnounced => Self::NeverAnnounced,
+            Source::Current => Self::Current,
+            Source::NeedsReplacing => Self::NeedsReplacing,
+            Source::Withdrawn => Self::Withdrawn,
+        }
+    }
+}
+
+/// Finds out whether a relay has more stored messages than it delivered
+///
+/// `next_until` changes the pager, but Kotlin shares objects between threads. The `Mutex` lets one
+/// thread at a time change it.
+#[cfg(feature = "nostr")]
+pub struct NostrHistoryPager {
+    inner: Mutex<lotl::NostrHistoryPager>,
+}
+
+#[cfg(feature = "nostr")]
+impl NostrHistoryPager {
+    pub fn new(since: Option<u64>) -> Self {
+        Self { inner: Mutex::new(lotl::NostrHistoryPager::new(since)) }
+    }
+
+    /// `until` for the next request, or `None` if the relay has delivered everything
+    pub fn next_until(&self, events: Vec<String>) -> Option<u64> {
+        self.inner.lock().unwrap().next_until(&events)
+    }
+}
+
 /// Message in lotl's history, where it stays until [`Lotl::delete_message`]
 #[cfg(feature = "nostr")]
 pub struct ReceivedMessage {
@@ -402,16 +446,30 @@ impl Lotl {
 
     /// Call for every event that a relay accepts. Other events than our bundles are ignored.
     #[cfg(feature = "nostr")]
-    pub fn record_nostr_announcement_accepted(&self, event_id: String) -> Result<(), LotlError> {
+    pub fn record_nostr_announcement_accepted(
+        &self,
+        relay: String,
+        event_id: String,
+    ) -> Result<(), LotlError> {
         let lotl = self.inner.lock().unwrap();
-        Ok(lotl.record_nostr_announcement_accepted(&event_id)?)
+        Ok(lotl.record_nostr_announcement_accepted(&relay, &event_id)?)
     }
 
-    /// Whether a relay has accepted a bundle that holds our newest keys
+    /// Returns our bundle or withdrawal as JSON, or `None` if the relay does not need it
     #[cfg(feature = "nostr")]
-    pub fn is_nostr_bundle_current(&self, config: NostrConfig) -> Result<bool, LotlError> {
+    pub fn nostr_announcement_for_relay(
+        &self,
+        relay: String,
+        config: NostrConfig,
+    ) -> Result<Option<String>, LotlError> {
         let lotl = self.inner.lock().unwrap();
-        Ok(lotl.is_nostr_bundle_current(&config.into())?)
+        Ok(lotl.nostr_announcement_for_relay(&relay, &config.into())?)
+    }
+
+    #[cfg(feature = "nostr")]
+    pub fn nostr_bundle_state(&self, config: NostrConfig) -> Result<NostrBundleState, LotlError> {
+        let lotl = self.inner.lock().unwrap();
+        Ok(lotl.nostr_bundle_state(&config.into())?.into())
     }
 
     /// Verifies an announcement and remembers it, so that relays cannot bring back an older one
@@ -555,16 +613,17 @@ impl Lotl {
         Ok(result?)
     }
 
-    /// Records when a subscription was opened whose stored events have all arrived, in seconds
+    /// Records that a relay has delivered everything it had stored, and when the first request for
+    /// it was opened, in seconds
     #[cfg(feature = "nostr")]
-    pub fn record_nostr_sync(&self, subscribed_at: u64) -> Result<(), LotlError> {
-        Ok(self.inner.lock().unwrap().record_nostr_sync(subscribed_at)?)
+    pub fn record_nostr_sync(&self, relay: String, subscribed_at: u64) -> Result<(), LotlError> {
+        Ok(self.inner.lock().unwrap().record_nostr_sync(&relay, subscribed_at)?)
     }
 
-    /// `since` for the next message subscription in seconds, or `None` to ask for everything
+    /// `since` for the next message subscription on a relay in seconds, or `None` to ask for everything
     #[cfg(feature = "nostr")]
-    pub fn nostr_subscription_start(&self) -> Result<Option<u64>, LotlError> {
-        Ok(self.inner.lock().unwrap().nostr_subscription_start()?)
+    pub fn nostr_subscription_start(&self, relay: String) -> Result<Option<u64>, LotlError> {
+        Ok(self.inner.lock().unwrap().nostr_subscription_start(&relay)?)
     }
 }
 

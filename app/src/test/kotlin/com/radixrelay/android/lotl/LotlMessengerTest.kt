@@ -11,6 +11,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import uniffi.lotl.Lotl
+import uniffi.lotl.LotlConfig
+import uniffi.lotl.NostrBundleState
+import uniffi.lotl.NostrConfig
 
 class LotlMessengerTest {
     @get:Rule
@@ -33,7 +37,22 @@ class LotlMessengerTest {
         var staleBundles = 0
         var isOnline = true
         var relayAnswers = true
+        override var relays = listOf(RELAY)
+        val bundleRelays = mutableListOf<List<String>>()
         lateinit var messenger: LotlMessenger
+
+        /** Keys last for a week, so tests only pretend that one was rotated */
+        var hasRotatedKey = false
+
+        private inner class LotlWithRotatedKey(config: LotlConfig) : Lotl(config) {
+            override fun nostrBundleState(config: NostrConfig) =
+                if (hasRotatedKey) NostrBundleState.NEEDS_REPLACING else super.nostrBundleState(config)
+
+            override fun announceNostrBundle(appTags: List<List<String>>, config: NostrConfig): String {
+                hasRotatedKey = false
+                return super.announceNostrBundle(appTags, config)
+            }
+        }
 
         init {
             launch()
@@ -41,16 +60,17 @@ class LotlMessengerTest {
 
         fun launch(): LotlMessenger {
             val file = folder.root.resolve("$name.db")
-            messenger = LotlMessenger(LotlDatabase(file, secrets), LotlContacts(secrets), this)
+            val database = LotlDatabase(file, secrets) { LotlWithRotatedKey(it) }
+            messenger = LotlMessenger(database, LotlContacts(secrets), this)
             return messenger
         }
 
         override fun isConnected() = isOnline
-        override fun publish(event: NostrEvent) {
+        override fun publish(event: NostrEvent, relays: List<String>) {
             published += event
-            if (relayAnswers) messenger.onAccepted(event.id)
+            if (event.kind == NostrKind.APP_DATA) bundleRelays += relays
+            if (relayAnswers) relays.forEach { messenger.onAccepted(event.id, it) }
         }
-        override fun publishMessage(event: NostrEvent) = publish(event)
         override fun stopPublishing(eventID: String) { published.removeAll { it.id == eventID } }
         override fun watchBundles(authors: List<String>) { watchedAuthors = authors }
         override fun onBundleStale() { staleBundles++ }
@@ -62,11 +82,15 @@ class LotlMessengerTest {
         /** Publishes a bundle as if a different release had done it */
         fun bundleFromVersion(version: String?): NostrEvent {
             val tags = listOfNotNull(version?.let { listOf("radix_version", it) })
-            val json = LotlDatabase(folder.root.resolve("$name.db"), secrets).open().use {
-                it.announceNostrBundle(tags, RadixProtocol.NOSTR_CONFIG)
-            }
+            val json = withDatabase { it.announceNostrBundle(tags, RadixProtocol.NOSTR_CONFIG) }
             return NostrEvent.fromJsonString(json)!!
         }
+
+        fun bundles() = published.filter { it.kind == NostrKind.APP_DATA }
+
+        /** Lets the desktop library act on the same database, while the app is closed */
+        fun <T> withDatabase(action: (Lotl) -> T): T =
+            LotlDatabase(folder.root.resolve("$name.db"), secrets).open().use(action)
 
         fun messages() = published.filter { it.kind == NostrKind.GIFT_WRAP }
 
@@ -549,41 +573,89 @@ class LotlMessengerTest {
     }
 
     @Test
-    fun `bundle needs no replacement once a relay accepted it`() {
+    fun `bundle that every relay accepted is not published again`() {
+        val alice = device("alice", 'a')
+
+        alice.messenger.maintainKeys()
+        alice.messenger.onConnected()
+        alice.launch().start()
+
+        assertEquals(1, alice.bundles().size)
+    }
+
+    @Test
+    fun `relay that was out of reach gets the same bundle later, also after a restart`() {
+        val alice = Device("alice", "a".repeat(64)).also { it.relayAnswers = false }
+        alice.relays = listOf(RELAY, OTHER_RELAY)
+        alice.messenger.start()
+        alice.messenger.onAccepted(alice.bundle().id, RELAY)
+
+        alice.launch().open()
+        alice.messenger.onConnected()
+
+        assertEquals(listOf(listOf(RELAY, OTHER_RELAY), listOf(OTHER_RELAY)), alice.bundleRelays)
+        assertEquals(1, alice.bundles().distinct().size)
+    }
+
+    @Test
+    fun `used bundle is replaced on every relay and no longer sent`() {
+        val alice = Device("alice", "a".repeat(64)).also { it.relayAnswers = false }
+        alice.relays = listOf(RELAY, OTHER_RELAY)
+        alice.messenger.start()
+        val old = alice.bundle()
+        alice.messenger.onAccepted(old.id, RELAY)
+        alice.hasRotatedKey = true
+
+        alice.messenger.maintainKeys()
+
+        assertFalse(old in alice.published)
+        assertNotEquals(old, alice.bundles().single())
+        assertEquals(listOf(RELAY, OTHER_RELAY), alice.bundleRelays.last())
+    }
+
+    @Test
+    fun `withdrawn bundle is never replaced by itself, but relays still get the withdrawal`() {
+        val alice = device("alice", 'a')
+        alice.withDatabase { it.withdrawNostrBundle(emptyList(), RadixProtocol.NOSTR_CONFIG) }
+        alice.published.clear()
+
+        alice.launch().start()
+        alice.messenger.maintainKeys()
+        alice.messenger.renewBundle()
+
+        assertEquals("", alice.bundles().single().content)
+    }
+
+    @Test
+    fun `each relay is asked from two days before its own last sync`() {
+        val alice = device("alice", 'a')
+        val sync = alice.messenger.startSync(RELAY)
+        assertNull(sync.since)
+        val startedAt = System.currentTimeMillis() / 1000
+
+        assertNull(sync.nextUntil(emptyList()))
+
+        val start = alice.messenger.startSync(RELAY).since!!
+        assertTrue(startedAt - TWO_DAYS - start in 0..2)
+        assertNull(alice.messenger.startSync(OTHER_RELAY).since)
+    }
+
+    @Test
+    fun `sync is recorded only after the relay delivered nothing new`() {
         val alice = device("alice", 'a')
         val bob = device("bob", 'b')
-        assertEquals(IntroductionResult.LINKED, alice.meet(bob))
-        alice.messenger.onBundle(bob.bundle())
-
+        befriend(alice, bob)
         alice.send(bob, "hello")
-        assertEquals("packet:hello", bob.receiveFrom(alice).single().text)
+        val page = alice.messages()
+        val sync = bob.messenger.startSync(RELAY)
 
-        assertFalse(bob.messenger.maintainKeys())
-        assertEquals(0, bob.staleBundles)
-    }
+        assertEquals(page.single().createdAt.toLong(), sync.nextUntil(page))
+        assertNull(bob.messenger.startSync(RELAY).since)
+        assertEquals(page.single().createdAt.toLong() - 1, sync.nextUntil(page))
+        assertNull(bob.messenger.startSync(RELAY).since)
 
-    @Test
-    fun `bundle that no relay accepted must be published again, also after a restart`() {
-        val alice = Device("alice", "a".repeat(64)).also { it.relayAnswers = false }
-        alice.messenger.start()
-        assertTrue(alice.messenger.maintainKeys())
-
-        val relaunched = alice.launch().also { it.open() }
-        assertTrue(relaunched.maintainKeys())
-
-        alice.relayAnswers = true
-        relaunched.publishBundle()
-        assertFalse(relaunched.maintainKeys())
-    }
-
-    @Test
-    fun `subscription reaches two days before the last completed one was opened`() {
-        val alice = device("alice", 'a')
-        assertNull(alice.messenger.messagesSinceMs())
-
-        alice.messenger.recordSync(subscribedAtMs = 1_700_000_000_999)
-
-        assertEquals(1_700_000_000_000 - 2 * 24 * 60 * 60 * 1000, alice.messenger.messagesSinceMs())
+        assertNull(sync.nextUntil(emptyList()))
+        assertTrue(bob.messenger.startSync(RELAY).since != null)
     }
 
     @Test
@@ -605,7 +677,7 @@ class LotlMessengerTest {
         val alice = device("alice", 'a')
         val bob = device("bob", 'b')
         befriend(alice, bob)
-        alice.messenger.recordSync(1_700_000_000_000)
+        assertNull(alice.messenger.startSync(RELAY).nextUntil(emptyList()))
         assertEquals(IntroductionResult.LINKED, alice.meet(device("carol", 'c')))
         alice.messenger.send("c".repeat(64), "packet:waiting", null, null)
         val oldPublicKey = alice.messenger.publicKey
@@ -641,5 +713,11 @@ class LotlMessengerTest {
     @Test
     fun `wipe without an open database withdraws nothing`() {
         assertNull(Device("alice", "a".repeat(64)).messenger.wipe())
+    }
+
+    private companion object {
+        const val RELAY = "wss://relay.example"
+        const val OTHER_RELAY = "wss://other.example"
+        const val TWO_DAYS = 2 * 24 * 60 * 60L
     }
 }

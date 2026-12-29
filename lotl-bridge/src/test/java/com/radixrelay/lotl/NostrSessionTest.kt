@@ -12,7 +12,9 @@ import uniffi.lotl.Lotl
 import uniffi.lotl.LotlConfig
 import uniffi.lotl.LotlException
 import uniffi.lotl.NostrAnnouncement
+import uniffi.lotl.NostrBundleState
 import uniffi.lotl.NostrConfig
+import uniffi.lotl.NostrHistoryPager
 import uniffi.lotl.NostrPublishedBundle
 import uniffi.lotl.NostrQueueUpdate
 import uniffi.lotl.NostrReceiveResult
@@ -182,13 +184,51 @@ class NostrSessionTest {
     }
 
     @Test
-    fun `subscription starts two days before the last sync`() {
+    fun `subscription starts two days before the last sync with the same relay`() {
         val alice = openPeer("alice")
-        assertEquals(null, alice.nostrSubscriptionStart())
+        assertEquals(null, alice.nostrSubscriptionStart("wss://one.example"))
 
-        alice.recordNostrSync(1_700_000_000u)
+        alice.recordNostrSync("wss://one.example", 1_700_000_000u)
 
-        assertEquals(1_700_000_000uL - 2uL * 24u * 60u * 60u, alice.nostrSubscriptionStart())
+        val expected = 1_700_000_000uL - 2uL * 24u * 60u * 60u
+        assertEquals(expected, alice.nostrSubscriptionStart("wss://one.example"))
+        assertEquals(null, alice.nostrSubscriptionStart("wss://two.example"))
+    }
+
+    @Test
+    fun `history pager continues at the oldest event until a relay has no more`() {
+        val alice = openPeer("alice")
+        val event = alice.signNostrEvent(30078u, emptyList(), "content", nostr)
+        val createdAt = Regex(""""created_at":(\d+)""").find(event)!!.groupValues[1].toULong()
+        val pager = NostrHistoryPager(null)
+
+        assertEquals(createdAt, pager.nextUntil(listOf(event)))
+        assertEquals(createdAt - 1uL, pager.nextUntil(listOf(event)))
+        assertEquals(null, pager.nextUntil(emptyList()))
+    }
+
+    @Test
+    fun `every relay gets the bundle until it accepts it`() {
+        val alice = openPeer("alice")
+        assertEquals(NostrBundleState.NEVER_ANNOUNCED, alice.nostrBundleState(nostr))
+
+        val bundle = alice.announceNostrBundle(emptyList(), nostr)
+        assertEquals(NostrBundleState.CURRENT, alice.nostrBundleState(nostr))
+        val id = Regex(""""id":"(\w+)"""").find(bundle)!!.groupValues[1]
+        alice.recordNostrAnnouncementAccepted("wss://one.example", id)
+
+        assertEquals(null, alice.nostrAnnouncementForRelay("wss://one.example", nostr))
+        assertEquals(bundle, alice.nostrAnnouncementForRelay("wss://two.example", nostr))
+    }
+
+    @Test
+    fun `withdrawn bundle is reported as withdrawn`() {
+        val alice = openPeer("alice")
+        alice.announceNostrBundle(emptyList(), nostr)
+
+        alice.withdrawNostrBundle(emptyList(), nostr)
+
+        assertEquals(NostrBundleState.WITHDRAWN, alice.nostrBundleState(nostr))
     }
 
     @Test

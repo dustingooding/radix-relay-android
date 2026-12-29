@@ -57,6 +57,13 @@ interface NostrAnnouncement {
   Irrelevant();
 };
 
+enum NostrBundleState {
+  "NeverAnnounced",
+  "Current",
+  "NeedsReplacing",
+  "Withdrawn"
+};
+
 dictionary ReceivedMessage {
   i64 history_id;
   string fingerprint;
@@ -151,10 +158,13 @@ interface Lotl {
   string withdraw_nostr_bundle(sequence<sequence<string>> app_tags, NostrConfig config);
 
   [Throws=LotlError]
-  void record_nostr_announcement_accepted(string event_id);
+  void record_nostr_announcement_accepted(string relay, string event_id);
 
   [Throws=LotlError]
-  boolean is_nostr_bundle_current(NostrConfig config);
+  string? nostr_announcement_for_relay(string relay, NostrConfig config);
+
+  [Throws=LotlError]
+  NostrBundleState nostr_bundle_state(NostrConfig config);
 
   [Throws=LotlError]
   NostrAnnouncement read_nostr_announcement(string event_json, NostrVersionRequirement required_version, NostrConfig config);
@@ -193,8 +203,13 @@ interface Lotl {
   void delete_conversation(string fingerprint);
 
   [Throws=LotlError]
-  void record_nostr_sync(u64 subscribed_at);
+  void record_nostr_sync(string relay, u64 subscribed_at);
 
   [Throws=LotlError]
-  u64? nostr_subscription_start();
+  u64? nostr_subscription_start(string relay);
+};
+
+interface NostrHistoryPager {
+  constructor(u64? since);
+  u64? next_until(sequence<string> events);
 };

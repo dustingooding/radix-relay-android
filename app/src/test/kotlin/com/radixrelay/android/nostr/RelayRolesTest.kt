@@ -24,7 +24,6 @@ class RelayRolesTest {
             },
             scope = backgroundScope,
             clockMs = { currentTime },
-            unixTimeMs = { currentTime },
             nearestRelays = { _, _ -> listOf("wss://$LOCATION_RELAY") }
         )
         relays.connect()
@@ -68,9 +67,9 @@ class RelayRolesTest {
 
         lotl.subscribe(NostrFilter(), "messages", {})
         lotl.publish(event)
-        lotl.publishMessage(message)
+        lotl.publishPrepared(message)
         openAll()
-        lotl.publishMessage(message)
+        lotl.publishPrepared(message)
         lotl.publishOnce(farewell)
         runCurrent()
 

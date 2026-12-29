@@ -23,6 +23,8 @@ class FakeSocket(private val request: Request, private val listener: WebSocketLi
 
     fun reject(event: NostrEvent) = listener.onMessage(this, """["OK","${event.id}",false,"blocked"]""")
     fun accept(event: NostrEvent) = listener.onMessage(this, """["OK","${event.id}",true,""]""")
+    fun deliver(event: NostrEvent, subscription: String) =
+        listener.onMessage(this, """["EVENT","$subscription",${event.toJsonString()}]""")
     fun endStoredEvents(subscription: String) = listener.onMessage(this, """["EOSE","$subscription"]""")
     fun timesSent(event: NostrEvent) = sentText.count { event.id in it }
     fun finishClosing() = listener.onClosed(this, 1000, "")

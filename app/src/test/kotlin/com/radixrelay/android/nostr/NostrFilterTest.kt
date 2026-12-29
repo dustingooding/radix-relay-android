@@ -10,11 +10,7 @@ class NostrFilterTest {
 
     @Test
     fun `lotl message filter has no limit that could hide older messages`() {
-        assertEquals(
-            """{"kinds":[1059],"since":1700000000,"#p":["key"]}""",
-            json(NostrFilter.lotlMessagesFor("key", 1_700_000_000_999))
-        )
-        assertEquals("""{"kinds":[1059],"#p":["key"]}""", json(NostrFilter.lotlMessagesFor("key", null)))
+        assertEquals("""{"kinds":[1059],"#p":["key"]}""", json(NostrFilter.lotlMessagesFor("key")))
     }
 
     @Test
